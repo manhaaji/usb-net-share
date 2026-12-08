@@ -513,6 +513,9 @@ namespace UsbNetShare
                 sb.AppendLine("   النوع: " + a.Type + " | الحالة: " + a.Status + " | السرعة: " + a.SpeedMbps + " ميجا" + (a.HasGateway ? " | عليه نت (بوابة)" : ""));
             }
             sb.AppendLine();
+            sb.AppendLine("== الهوت سبوت ==");
+            sb.AppendLine("دعم الدرايفر: " + Hotspot.WifiDirectLine());
+            sb.AppendLine();
             sb.AppendLine("== الخدمات ==");
             sb.AppendLine("WLAN AutoConfig (WlanSvc): " + d.WlanSvc);
             sb.AppendLine("Windows Mobile Hotspot (icssvc): " + d.IcsSvc);
