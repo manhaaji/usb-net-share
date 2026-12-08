@@ -1,4 +1,4 @@
-<#
+﻿<#
   USB Net Share - share this PC's internet with a phone over a USB cable,
   and force the Windows Mobile Hotspot on when Windows refuses to.
 
@@ -28,8 +28,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$script:Version   = '1.0.0'
+$script:Version   = '1.0.1'
 $script:AppRoot   = Split-Path -Parent $PSCommandPath
 $script:BinDir    = Join-Path $script:AppRoot 'bin'
 $script:GnDir     = Join-Path $script:BinDir 'gnirehtet'
