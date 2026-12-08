@@ -459,7 +459,7 @@ namespace UsbNetShare
                 }
                 sb.AppendLine("كارت الواي فاي: " + d.WifiName + " — " + st + ".");
             }
-            else sb.AppendLine("كارت الواي فاي: مش موجود — الهوت سبوت مش هينفع، بس الشير بالكابل شغال عادي.");
+            else sb.AppendLine("كارت الواي فاي: مفيش على الجهاز ده — مفيش مشكلة، الشير بالكابل شغال من غيره.");
 
             sb.AppendLine(string.IsNullOrEmpty(d.UplinkName)
                 ? "النت على الكمبيوتر: مش لاقي اتصال نت أشاركه."
