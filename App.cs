@@ -89,6 +89,12 @@ namespace UsbNetShare
                 sb.AppendLine("gnirehtet args, 2 devices: gnirehtet " + AndroidShare.BuildRunArgs(2, "SERIAL123"));
                 sb.AppendLine("usage check (must be 'run' or 'run <serial>'): "
                     + (AndroidShare.BuildRunArgs(1, "X") == "run" && AndroidShare.BuildRunArgs(2, "X") == "run X" ? "OK" : "FAIL"));
+                Hotspot.Result hs = Hotspot.Call("status", "", "", 60000);
+                Log.Write("selftest hotspot: " + Hotspot.StatusSummary(hs));
+                sb.AppendLine("hotspot probe: " + Hotspot.StatusSummary(hs));
+                bool hsOk = hs.Ok && hs.Code != "internal" && hs.Code != "powershell_missing" && hs.Code != "timeout";
+                sb.AppendLine("hotspot probe check (the Windows hotspot path answers): " + (hsOk ? "OK" : "FAIL"));
+                if (!hsOk) throw new InvalidOperationException("hotspot probe failed: " + (hs.Code ?? "no answer"));
                 sb.AppendLine("RESULT: OK");
                 code = 0;
             }
