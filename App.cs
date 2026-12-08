@@ -322,7 +322,11 @@ namespace UsbNetShare
             _btnStop.Click += async (s, e) => await StopAllAsync();
             _btnGuideA.Click += (s, e) => ShowGuide("خطوات أندرويد", Guides.Android);
             _btnGuideI.Click += (s, e) => ShowGuide("خطوات آيفون", Guides.Iphone);
-            Shown += async (s, e) => await ScanAsync();
+            Shown += async (s, e) =>
+            {
+                await StartupCleanupAsync();
+                await ScanAsync();
+            };
         }
 
         private static Panel Spacer(int h)
@@ -390,6 +394,20 @@ namespace UsbNetShare
         private IProgress<string> Progress()
         {
             return new Progress<string>(m => { _status.Text = m; });
+        }
+
+        /// <summary>
+        /// Runs on every launch, before anything else: puts back whatever a previous run left behind,
+        /// even when that run crashed instead of being stopped. Silent when there is nothing to clean.
+        /// </summary>
+        private async Task StartupCleanupAsync()
+        {
+            try
+            {
+                string leftover = await Task.Run(() => Ap.CleanupLeftover());
+                if (!string.IsNullOrEmpty(leftover)) Append(leftover);
+            }
+            catch (Exception ex) { Log.Write("startup cleanup: " + ex); }
         }
 
         private async Task ScanAsync()
