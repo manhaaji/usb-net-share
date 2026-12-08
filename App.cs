@@ -21,13 +21,22 @@ namespace UsbNetShare
             bool selftest = false;
             string outFile = null;
             string shot = null;
+            string modeArg = null;
+            bool restoreTest = false;
+            string modeOut = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--selftest") selftest = true;
                 if (args[i] == "--out" && i + 1 < args.Length) outFile = args[i + 1];
                 if (args[i] == "--screenshot" && i + 1 < args.Length) shot = args[i + 1];
+                if (args[i] == "--restore-selftest") restoreTest = true;
+                if (args[i] == "--mode-probe") modeArg = "--mode-probe";
+                if (args[i] == "--mode-set" && i + 1 < args.Length) modeArg = "--mode-set " + args[i + 1];
+                if (args[i] == "--mode-out" && i + 1 < args.Length) modeOut = args[i + 1];
             }
 
+            if (restoreTest) return IphoneDriver.RestoreSelfTest(outFile);
+            if (modeArg != null) return IphoneDriver.ChildMain(modeArg, modeOut);
             if (selftest) return SelfTest(outFile);
 
             ApplicationConfiguration.Initialize();
@@ -179,7 +188,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.1.1"; }
+            get { return "1.2.0"; }
         }
     }
 }
@@ -201,6 +210,8 @@ namespace UsbNetShare
         private readonly RichTextBox _report = new RichTextBox();
         private readonly Label _headline = new Label();
         private readonly Button _btnGo = new Button();
+        private readonly Button _btnProbe = new Button();
+        private readonly Button _btnRestore = new Button();
         private readonly Button _btnStop = new Button();
         private readonly Button _btnGuideA = new Button();
         private readonly Button _btnGuideI = new Button();
@@ -265,9 +276,13 @@ namespace UsbNetShare
             var actions = new Panel { Dock = DockStyle.Fill };
             Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 220, 64);
             Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 150, 64);
+            Style(_btnProbe, "افحص الآيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 10f, 140, 64);
+            Style(_btnRestore, "رجّع إعدادات الآيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 10f, 190, 64);
             actions.Controls.Add(_btnGo);
             actions.Controls.Add(_btnStop);
-            _btnGoRef = _btnGo; _btnStopRef = _btnStop;
+            actions.Controls.Add(_btnProbe);
+            actions.Controls.Add(_btnRestore);
+            _btnGoRef = _btnGo; _btnStopRef = _btnStop; _btnProbeRef = _btnProbe; _btnRestoreRef = _btnRestore;
             actions.Resize += (s2, e2) => LayoutActions(actions);
             actions.HandleCreated += (s2, e2) => LayoutActions(actions);
             actionCard.Controls.Add(actions);
@@ -320,6 +335,8 @@ namespace UsbNetShare
 
             _btnGo.Click += async (s, e) => await GoAsync();
             _btnStop.Click += async (s, e) => await StopAllAsync();
+            _btnProbe.Click += async (s, e) => await ProbeAsync();
+            _btnRestore.Click += async (s, e) => await RestoreAsync();
             _btnGuideA.Click += (s, e) => ShowGuide("خطوات أندرويد", Guides.Android);
             _btnGuideI.Click += (s, e) => ShowGuide("خطوات آيفون", Guides.Iphone);
             Shown += async (s, e) =>
@@ -338,7 +355,7 @@ namespace UsbNetShare
         {
             int right = host.ClientSize.Width;
             int top = Math.Max(0, (host.ClientSize.Height - 64) / 2);
-            Button[] order = new Button[] { _btnGoRef, _btnStopRef };
+            Button[] order = new Button[] { _btnGoRef, _btnStopRef, _btnProbeRef, _btnRestoreRef };
             foreach (Button b in order)
             {
                 if (b == null) continue;
@@ -350,6 +367,8 @@ namespace UsbNetShare
         }
 
         private static Button _btnGoRef;
+        private static Button _btnProbeRef;
+        private static Button _btnRestoreRef;
         private static Button _btnStopRef;
 
         private static void Style(Button b, string text, Color back, Color fore, float size, int width, int height)
@@ -372,6 +391,8 @@ namespace UsbNetShare
             _bar.Visible = busy;
             _btnGo.Enabled = !busy;
             _btnStop.Enabled = true;
+            _btnProbe.Enabled = !busy;
+            _btnRestore.Enabled = !busy;
             _btnGuideA.Enabled = !busy;
             _btnGuideI.Enabled = !busy;
             if (busy) { _status.Text = what; }
@@ -448,6 +469,35 @@ namespace UsbNetShare
                 Append(await AutoShare.StartAsync(d, Progress()));
             }
             catch (Exception ex) { Log.Write("go: " + ex); Append("المشاركة: " + ex.Message); }
+            finally { SetBusy(false, ""); }
+        }
+
+        private async Task ProbeAsync()
+        {
+            if (_busy) return;
+            SetBusy(true, "بسأل الآيفون من غير ما أغيّر حاجة...");
+            try { Append(await Task.Run(() => IphoneDriver.Probe())); }
+            catch (Exception ex) { Log.Write("probe: " + ex); Append("السؤال: " + ex.Message); }
+            finally { SetBusy(false, ""); }
+        }
+
+        private async Task RestoreAsync()
+        {
+            if (_busy) return;
+            DialogResult r = MessageBox.Show(
+                "هيرجّع إعدادات الآيفون ودرايفر الكابل زي ما كانت قبل البرنامج، ويشيل أي حاجة البرنامج حطها.\nتحب أكمل؟",
+                "استرجاع الإعدادات",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+            if (r != DialogResult.Yes) return;
+            SetBusy(true, "برجّع الإعدادات...");
+            try
+            {
+                var lines = await Task.Run(() => IphoneDriver.Restore());
+                foreach (string l in lines) Append(l);
+            }
+            catch (Exception ex) { Log.Write("restore: " + ex); Append("الاسترجاع: " + ex.Message); }
             finally { SetBusy(false, ""); }
         }
 
