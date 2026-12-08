@@ -202,8 +202,6 @@ namespace UsbNetShare
         private readonly Label _headline = new Label();
         private readonly Button _btnGo = new Button();
         private readonly Button _btnStop = new Button();
-        private readonly Button _btnHotspot = new Button();
-        private readonly Button _btnScan = new Button();
         private readonly Button _btnGuideA = new Button();
         private readonly Button _btnGuideI = new Button();
         private readonly ProgressBar _bar = new ProgressBar();
@@ -267,13 +265,9 @@ namespace UsbNetShare
             var actions = new Panel { Dock = DockStyle.Fill };
             Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 220, 64);
             Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 150, 64);
-            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 150, 64);
-            Style(_btnScan, "فحص تاني", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 140, 64);
             actions.Controls.Add(_btnGo);
             actions.Controls.Add(_btnStop);
-            actions.Controls.Add(_btnHotspot);
-            actions.Controls.Add(_btnScan);
-            _btnGoRef = _btnGo; _btnStopRef = _btnStop; _btnHotspotRef = _btnHotspot; _btnScanRef = _btnScan;
+            _btnGoRef = _btnGo; _btnStopRef = _btnStop;
             actions.Resize += (s2, e2) => LayoutActions(actions);
             actions.HandleCreated += (s2, e2) => LayoutActions(actions);
             actionCard.Controls.Add(actions);
@@ -326,8 +320,6 @@ namespace UsbNetShare
 
             _btnGo.Click += async (s, e) => await GoAsync();
             _btnStop.Click += async (s, e) => await StopAllAsync();
-            _btnHotspot.Click += async (s, e) => await HotspotAsync();
-            _btnScan.Click += async (s, e) => await ScanAsync();
             _btnGuideA.Click += (s, e) => ShowGuide("خطوات أندرويد", Guides.Android);
             _btnGuideI.Click += (s, e) => ShowGuide("خطوات آيفون", Guides.Iphone);
             Shown += async (s, e) => await ScanAsync();
@@ -342,7 +334,7 @@ namespace UsbNetShare
         {
             int right = host.ClientSize.Width;
             int top = Math.Max(0, (host.ClientSize.Height - 64) / 2);
-            Button[] order = new Button[] { _btnGoRef, _btnStopRef, _btnHotspotRef, _btnScanRef };
+            Button[] order = new Button[] { _btnGoRef, _btnStopRef };
             foreach (Button b in order)
             {
                 if (b == null) continue;
@@ -355,8 +347,6 @@ namespace UsbNetShare
 
         private static Button _btnGoRef;
         private static Button _btnStopRef;
-        private static Button _btnHotspotRef;
-        private static Button _btnScanRef;
 
         private static void Style(Button b, string text, Color back, Color fore, float size, int width, int height)
         {
@@ -378,8 +368,6 @@ namespace UsbNetShare
             _bar.Visible = busy;
             _btnGo.Enabled = !busy;
             _btnStop.Enabled = true;
-            _btnHotspot.Enabled = !busy;
-            _btnScan.Enabled = !busy;
             _btnGuideA.Enabled = !busy;
             _btnGuideI.Enabled = !busy;
             if (busy) { _status.Text = what; }
@@ -427,7 +415,7 @@ namespace UsbNetShare
         {
             if (!d.IsAdmin) return "البرنامج محتاج صلاحية مدير.";
             if (d.HasIphoneNic) return "آيفون جاهز — اضغط ابدأ المشاركة.";
-            return "وصّل الموبايل بالكابل واضغط ابدأ المشاركة.";
+            return "اضغط «ابدأ المشاركة» — البرنامج بيفتح شبكة على الواي فاي، أو يشارك على الكابل لو الموبايل موصول.";
         }
 
         private async Task GoAsync()
@@ -442,31 +430,6 @@ namespace UsbNetShare
                 Append(await AutoShare.StartAsync(d, Progress()));
             }
             catch (Exception ex) { Log.Write("go: " + ex); Append("المشاركة: " + ex.Message); }
-            finally { SetBusy(false, ""); }
-        }
-
-        private async Task HotspotAsync()
-        {
-            if (_busy) return;
-            SetBusy(true, "بشغّل الهوت سبوت...");
-            try
-            {
-                Settings st = Settings.Load();
-                string ap = await Ap.StartAsync(st.Ssid, st.Password, Progress());
-                if (string.IsNullOrEmpty(ap))
-                {
-                    Append("الشبكة شغّالة. من الموبايل: Wi-Fi → " + st.Ssid + " → كلمة السر اللي تحت.");
-                }
-                else
-                {
-                    Log.Write("AP: every AP mechanism failed, trying the windows tethering manager: " + ap);
-                    Append(ap);
-                    string mgr = await Ap.StartManagerAsync(st.Ssid, st.Password);
-                    if (!string.IsNullOrEmpty(mgr)) Append(mgr);
-                    else Append("الشبكة شغّالة من مدير ويندوز. من الموبايل: Wi-Fi → " + st.Ssid + ".");
-                }
-            }
-            catch (Exception ex) { Log.Write("hotspot: " + ex); Append("الهوت سبوت: " + ex.Message); }
             finally { SetBusy(false, ""); }
         }
 
