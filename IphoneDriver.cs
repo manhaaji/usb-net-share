@@ -341,6 +341,9 @@ namespace UsbNetShare.UsbNetShare
 
                 List<string> again = Restore();
                 Check("second restore is a no-op", again.Count == 1 && again[0] == "مفيش حاجة محتاجة ترجع.", string.Join(" | ", again));
+                Check("problem-node scan runs", ProblemNodes() != null, "scanned");
+                List<string> nope = RemoveNodeAndRescan();
+                Check("node removal on nothing is safe", nope.Count >= 1 && nope[0].IndexOf("مفيش حاجة", StringComparison.Ordinal) >= 0 || nope[0].IndexOf("صلاحية", StringComparison.Ordinal) >= 0, string.Join(" | ", nope));
             }
             catch (Exception ex) { Check("restore run", false, ex.Message); }
             finally
@@ -358,6 +361,79 @@ namespace UsbNetShare.UsbNetShare
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool MoveFileEx(string existing, string replacement, int flags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern int CM_Locate_DevNodeW(out uint devInst, string deviceId, int flags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, int flags);
+
+        private const int DN_HAS_PROBLEM = 0x00000400;
+
+        /// <summary>True when Windows knows the node and is unhappy with it (Code 10, 28, 43...).</summary>
+        private static bool NodeHasProblem(string id, out uint problem)
+        {
+            problem = 0;
+            try
+            {
+                uint inst;
+                if (CM_Locate_DevNodeW(out inst, id, 0) != 0) return false;   // not present: nothing to judge
+                uint status;
+                uint code;
+                if (CM_Get_DevNode_Status(out status, out code, inst, 0) != 0) return false;
+                problem = code;
+                return (status & DN_HAS_PROBLEM) != 0;
+            }
+            catch (Exception ex) { Log.Write("iphone: node status: " + ex.Message); return false; }
+        }
+
+        /// <summary>iPhone device nodes Windows can see but cannot use. Those are the ones worth removing.</summary>
+        public static List<string> ProblemNodes()
+        {
+            var bad = new List<string>();
+            foreach (string id in CompositeInstances())
+            {
+                uint code;
+                if (NodeHasProblem(id, out code)) bad.Add(id);
+            }
+            return bad;
+        }
+
+        /// <summary>
+        /// Removes the device node and lets Windows read the phone again from scratch, which is the way
+        /// back from a node that is visible but stuck. The phone itself is untouched.
+        /// </summary>
+        public static List<string> RemoveNodeAndRescan()
+        {
+            var lines = new List<string>();
+            if (!Diagnostics.IsAdmin())
+            {
+                lines.Add("شيل الجهاز من ويندوز محتاج صلاحية مدير.");
+                return lines;
+            }
+            List<string> bad = ProblemNodes();
+            if (bad.Count == 0)
+            {
+                lines.Add("ويندوز شايف الآيفون وشغّال، مفيش حاجة محتاجة تتشال.");
+                return lines;
+            }
+            foreach (string id in bad)
+            {
+                string r = Proc.Run("pnputil.exe", "/remove-device \"" + id + "\"", 40000);
+                Log.Write("iphone: remove-device " + id + ": " + OneLine(r));
+            }
+            Proc.Run("pnputil.exe", "/scan-devices", 40000);
+            uint code2;
+            bool stillBad = false;
+            foreach (string id in bad) if (NodeHasProblem(id, out code2)) stillBad = true;
+            if (stillBad)
+            {
+                lines.Add("ويندوز رفض يشيل الجهاز. افصل كابل الآيفون ورجّعه، وشغّل الاسترجاع تاني.");
+                return lines;
+            }
+            lines.Add("شلت الآيفون من ويندوز وخليت ويندوز يقراه من الأول. لو لسه موصول، افصل الكابل ورجّعه تاني.");
+            return lines;
+        }
 
         // ---------------------------------------------------------------- mode request
 
