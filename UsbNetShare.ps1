@@ -20,7 +20,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('gui', 'android-start', 'android-stop', 'iphone-setup', 'iphone-start', 'iphone-stop', 'iphone-run',
-                 'hotspot-start', 'hotspot-stop', 'hotspot-fix', 'hotspot-diag',
+                 'hotspot-start', 'hotspot-stop', 'hotspot-fix', 'hotspot-diag', 'hotspot-scan',
                  'status', 'stop-all', 'selftest')]
     [string]$Action = 'gui',
     [ValidateSet('setup', 'on', 'off')]
@@ -42,6 +42,9 @@ $script:SetFile   = Join-Path $script:AppRoot 'settings.json'
 $script:LogPath   = Join-Path $script:AppRoot 'usb-net-share.log'
 $script:PolicyBackup = Join-Path $script:AppRoot 'policy-backup.json'
 $script:WifiDirectPublisher = $null
+$script:ScanDone = $false
+$script:IphoneTailPath = $null
+$script:IphoneTailOffset = 0
 $script:IconPath  = Join-Path $script:AppRoot 'app.ico'
 $script:LogBox    = $null
 
@@ -677,6 +680,152 @@ function Repair-HotspotPrerequisites {
     return [pscustomobject]@{ Fixed = $fixed; NeedsAdmin = $needsAdmin }
 }
 
+function Get-WifiAdapterReport {
+    $out = @()
+    foreach ($ad in Get-WifiAdapters) {
+        $bus = ''
+        try { $bus = [string]$ad.BusType } catch { }
+        $kind = 'داخلي'
+        if ($bus -match 'USB' -or $ad.InterfaceDescription -match 'USB') { $kind = 'خارجي (USB)' }
+        $out += [pscustomobject]@{ Name = $ad.Name; Desc = $ad.InterfaceDescription; Status = [string]$ad.Status; Kind = $kind }
+    }
+    return $out
+}
+
+# Read-only. Changes nothing on the machine.
+function Get-HotspotScan {
+    $diag = Get-HotspotDiagnostics
+    $adapters = @(Get-WifiAdapterReport)
+    $locks = @($diag.PolicyFindings | Where-Object { $_.Blocking })
+
+    $blockers = @()
+    $actions = @()
+    if ($adapters.Count -eq 0) { $blockers += 'مفيش كارت واي فاي على الجهاز.' }
+    foreach ($l in $locks) { $blockers += ('قفل سياسة: ' + $l.Label) }
+    if ($diag.WlanSvc -and [string]$diag.WlanSvc.Status -ne 'Running') {
+        $blockers += ('خدمة WLAN AutoConfig (WlanSvc) واقفة: ' + [string]$diag.WlanSvc.Status)
+    }
+    if ($diag.IcsSvc -and [string]$diag.IcsSvc.Status -ne 'Running') {
+        $blockers += ('خدمة Windows Mobile Hotspot (icssvc) واقفة: ' + [string]$diag.IcsSvc.Status)
+    }
+    $up = @($adapters | Where-Object { $_.Status -eq 'Up' })
+    if ($adapters.Count -gt 0 -and $up.Count -eq 0) { $blockers += 'الواي فاي مقفول (مفيش كارت شغّال).' }
+    if ($null -ne $diag.Capability -and [int]$diag.Capability -eq 2) {
+        $blockers += 'ويندوز بيقول إن الكارت/الدرايفر مش بيدعم إنشاء شبكة (قيد هاردوير).'
+    }
+
+    if ($adapters.Count -gt 0) {
+        foreach ($l in $locks) { $actions += ('هرفع القفل مؤقتاً: ' + $l.Label) }
+        if ($diag.WlanSvc -and [string]$diag.WlanSvc.Status -ne 'Running') { $actions += 'هشغّل خدمة WlanSvc.' }
+        if ($diag.IcsSvc -and [string]$diag.IcsSvc.Status -ne 'Running') { $actions += 'هشغّل خدمة icssvc.' }
+        $actions += 'هعمل شبكة Wi-Fi خاصة من البرنامج (Wi-Fi Direct) بالاسم المحفوظ.'
+        $actions += 'هوصل نت الكمبيوتر على الشبكة دي بمشاركة الاتصال.'
+        $actions += 'لو الطريقة دي فشلت: هجرّب واجهة ويندوز الرسمية، وبعدين الطريقة القديمة (hostednetwork).'
+    }
+
+    $recorded = @(
+        'سجل النظام (Event Log ← System) بيسجل تشغيل/إيقاف أي خدمة.',
+        'سجل WLAN-AutoConfig بيسجل تشغيل/إيقاف الشبكة اللاسلكية.',
+        'كارت شبكة افتراضي بيظهر في Device Manager وقت التشغيل بس.',
+        'ملف لوج محلي في مجلد البرنامج (usb-net-share.log).'
+    )
+    if ($locks.Count -gt 0) { $recorded += 'سجل Group Policy ممكن يسجل تطبيق السياسة تاني بعد ما أرجّعها.' }
+    $recorded += 'لو الجهاز متسجل في إدارة (MDM/دومين): السياسة هترجع تتطبق لوحدها بعد فترة (غالباً 90 دقيقة أو عند إعادة التشغيل) والجهاز بيبلّغ بحالته.'
+
+    $verdict = 'yes'
+    $verdictText = 'الكارت بيدعم إنشاء شبكة — نقدر نشغّل الهوت سبوت من البرنامج.'
+    if ($adapters.Count -eq 0) {
+        $verdict = 'no'
+        $verdictText = 'مفيش كارت واي فاي. مفيش برنامج يقدر يعمل هوت سبوت من غير كارت.'
+    } elseif ($null -ne $diag.Capability -and [int]$diag.Capability -eq 2) {
+        $verdict = 'maybe'
+        $verdictText = 'الطريقة الرسمية مقفولة بقيد هاردوير. هنحاول Wi-Fi Direct الأول — لو فشل كمان، المشكلة في الدرايفر ومفيش حل برمجي.'
+    } elseif ($up.Count -eq 0) {
+        $verdict = 'maybe'
+        $verdictText = 'الواي فاي مقفول دلوقتي. شغّله الأول وبعدها نقدر نعمل الشبكة.'
+    }
+
+    return [pscustomobject]@{
+        Adapters    = $adapters
+        Blockers    = $blockers
+        Actions     = $actions
+        Recorded    = $recorded
+        Verdict     = $verdict
+        VerdictText = $verdictText
+        Diag        = $diag
+        Locks       = $locks
+    }
+}
+
+function Write-HotspotScanReport {
+    $scan = Get-HotspotScan
+    Write-Ui '================ نتيجة الفحص ================'
+    Write-Ui ('الحكم: ' + $scan.VerdictText)
+    if ($scan.Adapters.Count -eq 0) {
+        Write-Ui 'كروت الواي فاي: مفيش.'
+    } else {
+        Write-Ui 'كروت الواي فاي اللي شايفها:'
+        foreach ($a in $scan.Adapters) {
+            Write-Ui ("  • {0} — {1} — {2}" -f $a.Name, $a.Kind, $a.Status)
+        }
+    }
+    Write-Ui ('ويندوز: ' + $scan.Diag.OsName + ' (build ' + $scan.Diag.OsBuild + ')')
+    Write-Ui ('قدرات المشاركة عند ويندوز: ' + $scan.Diag.CapabilityText)
+    if ($scan.Blockers.Count -eq 0) {
+        Write-Ui 'اللي بيمنع دلوقتي: مفيش حاجة ظاهرة.'
+    } else {
+        Write-Ui 'اللي بيمنع دلوقتي:'
+        foreach ($b in $scan.Blockers) { Write-Ui ('  • ' + $b) }
+    }
+    if ($scan.Actions.Count -gt 0) {
+        Write-Ui 'هعمل إيه لما تدوس «شغّل الشبكة»:'
+        $i = 0
+        foreach ($a in $scan.Actions) { $i++; Write-Ui ("  $i. $a") }
+    }
+    Write-Ui 'هيتسجل في الويندوز (مش على الشاشة، بس في السجلات):'
+    foreach ($r in $scan.Recorded) { Write-Ui ('  • ' + $r) }
+    Write-Ui 'تفاصيل تقنية:'
+    Write-Ui ('  WlanSvc: ' + $(if ($scan.Diag.WlanSvc) { [string]$scan.Diag.WlanSvc.Status } else { 'مش موجودة' }))
+    Write-Ui ('  icssvc : ' + $(if ($scan.Diag.IcsSvc) { [string]$scan.Diag.IcsSvc.Status } else { 'مش موجودة' }))
+    Write-Ui ('  ملفات  : gnirehtet=' + $(if (Test-Path $script:GnExe) { 'موجود' } else { 'ناقص' }) + ' , adb=' + $(if (Test-Path $script:AdbExe) { 'موجود' } else { 'ناقص' }))
+    Write-Ui ('  سياسات : ' + $(if ($scan.Diag.PolicyFindings.Count -eq 0) { 'مفيش مفاتيح سياسة في المواضع المعروفة' } else { (@($scan.Diag.PolicyFindings | ForEach-Object { $_.Name + '=' + $_.Value }) -join ' , ') }))
+    Write-Ui '============================================'
+    $script:ScanDone = $true
+    return $scan
+}
+
+function Get-AndroidGuide {
+    return @(
+        '=== خطوات أندرويد (كابل) ===',
+        '١) على الموبايل: الإعدادات ← حول الهاتف ← اضغط «رقم البنية» ٧ مرات.',
+        '٢) رجوع ← خيارات المطور ← فعّل «تصحيح USB».',
+        '٣) وصّل كابل داتا (كابل شحن بس مش هينفع).',
+        '٤) لو ظهرت رسالة على الموبايل «السماح بتصحيح USB» اضغط Allow.',
+        '٥) في البرنامج: قسم أندرويد ← «ابدأ المشاركة».',
+        '٦) أول مرة بس: الموبايل هيسأل عن اتصال VPN ← اضغط OK.',
+        'المفروض تشوف: في اللوج «بدأت المشاركة على …»، وعلى الموبايل علامة مفتاح في شريط الحالة، والنت شغال.',
+        'الإيقاف: قسم أندرويد ← «إيقاف» (بيبعت STOP للتطبيق ويشيل أنفاق adb reverse).',
+        'لو علامة المفتاح فضلت: افتح تطبيق Gnirehtet على الموبايل واضغط Stop.'
+    )
+}
+
+function Get-IphoneGuide {
+    return @(
+        '=== خطوات آيفون (كابل) ===',
+        'مرة واحدة بس:',
+        '١) على الكمبيوتر: ثبّت Python 3 من python.org وفعّل «Add python.exe to PATH».',
+        '٢) وصّل الآيفون بكابل داتا (مش كابل شحن).',
+        '٣) في البرنامج: قسم آيفون ← «إعداد مرة واحدة» ← وافق على نافذة الصلاحية.',
+        'بعد كده كل مرة:',
+        '٤) وصّل الآيفون ← قسم آيفون ← «ابدأ المشاركة».',
+        '٥) استنى ١٥–٢٥ ثانية.',
+        'المفروض تشوف: في الآيفون الإعدادات ← Ethernet وفيه عنوان 192.168.137.x، والنت شغال.',
+        'الإيقاف: قسم آيفون ← «إيقاف» (بيقفل المشاركة ويرجّع إعداد USB زي ما كان).',
+        'ملاحظات: استيراد الصور من الآيفون بالكابل بيقف بعد الإعداد (ترجّعه بـ iphone-uninstall.ps1).',
+        'ولو تحديث ويندوز رجّع درايفر Apple القديم، شغّل «إعداد مرة واحدة» تاني.'
+    )
+}
+
 function Start-Hotspot {
     Write-Ui 'هوت سبوت: بفحص الجهاز...'
     $diag = Get-HotspotDiagnostics
@@ -723,6 +872,7 @@ function Start-Hotspot {
             catch { Write-Ui "هوت سبوت: الشبكة قامت بس المشاركة فشلت: $($_.Exception.Message)" }
         }
         Save-State @{ Hotspot = 'wifidirect'; Adapter = $adapterName; Ssid = $ssid }
+        $script:ScanDone = $false
         Write-Ui "هوت سبوت: شغّال من البرنامج. الشبكة: $ssid — كلمة السر: $pass"
         Write-Ui 'هوت سبوت: على الموبايل افتح الواي فاي واختار الشبكة دي.'
         return $true
@@ -1010,7 +1160,7 @@ function Show-Gui {
 
     $btnHStart = New-Btn 'شغّل شبكة من البرنامج' 528 66 170 36 $true
     $btnHStop = New-Btn 'إيقاف' 388 66 150 36 $false
-    $btnHDiag = New-Btn 'فحص' 288 66 90 36 $false
+    $btnHDiag = New-Btn 'فحص (بدون تغيير)' 268 66 110 36 $false
     $boxH.Controls.Add($btnHStart)
     $boxH.Controls.Add($btnHStop)
     $boxH.Controls.Add($btnHDiag)
@@ -1020,16 +1170,20 @@ function Show-Gui {
     $boxH.Controls.Add($lblHotspotNote)
 
     # bottom
-    $btnStopAll = New-Btn 'إيقاف الكل وفصل الاتصال' 18 506 230 40 $false
+    $btnStopAll = New-Btn 'إيقاف الكل وفصل الاتصال' 18 506 220 40 $false
     $btnStopAll.BackColor = [System.Drawing.Color]::FromArgb(255, 235, 235)
     $form.Controls.Add($btnStopAll)
-    $btnDiag = New-Btn 'تشخيص كامل' 258 506 130 40 $false
+    $btnDiag = New-Btn 'تشخيص كامل' 246 506 110 40 $false
     $form.Controls.Add($btnDiag)
+    $btnGuideA = New-Btn 'خطوات أندرويد' 364 506 140 40 $false
+    $form.Controls.Add($btnGuideA)
+    $btnGuideI = New-Btn 'خطوات آيفون' 512 506 140 40 $false
+    $form.Controls.Add($btnGuideI)
 
     $lnkRepo = New-Object System.Windows.Forms.LinkLabel
     $lnkRepo.Text = 'github.com/manhaaji/usb-net-share'
-    $lnkRepo.Location = New-Object System.Drawing.Point(400, 518)
-    $lnkRepo.Size = New-Object System.Drawing.Size(340, 22)
+    $lnkRepo.Location = New-Object System.Drawing.Point(18, 548)
+    $lnkRepo.Size = New-Object System.Drawing.Size(340, 18)
     $lnkRepo.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
     $lnkRepo.Add_LinkClicked({ try { Start-Process 'https://github.com/manhaaji/usb-net-share' } catch { } })
     $form.Controls.Add($lnkRepo)
@@ -1040,8 +1194,8 @@ function Show-Gui {
     $log.ReadOnly = $true
     $log.WordWrap = $false
     $log.Font = New-Object System.Drawing.Font('Consolas', 9)
-    $log.Location = New-Object System.Drawing.Point(18, 556)
-    $log.Size = New-Object System.Drawing.Size(724, 240)
+    $log.Location = New-Object System.Drawing.Point(18, 568)
+    $log.Size = New-Object System.Drawing.Size(724, 228)
     $log.Anchor = 'Top,Left,Right,Bottom'
     $log.BackColor = [System.Drawing.Color]::White
     $form.Controls.Add($log)
@@ -1076,6 +1230,11 @@ function Show-Gui {
         try { Start-IphoneScript -Mode 'setup' } catch { Write-Ui "خطأ: $($_.Exception.Message)" }
     })
     $btnHStart.Add_Click({
+        if (-not $script:ScanDone) {
+            $null = Write-HotspotScanReport
+            Write-Ui 'هوت سبوت: ده الفحص — مقدرتش أغير أي حاجة لسه. لو موافق اضغط «شغّل شبكة من البرنامج» تاني وهننفّذ.'
+            return
+        }
         try {
             $s = [pscustomobject]@{ HotspotSsid = $txtSsid.Text.Trim(); HotspotPassword = $txtPass.Text.Trim() }
             if ($s.HotspotSsid.Length -ge 1 -and $s.HotspotPassword.Length -ge 8) { Save-Settings $s }
@@ -1094,12 +1253,12 @@ function Show-Gui {
         try { Stop-Hotspot } catch { Write-Ui "خطأ: $($_.Exception.Message)" }
         Update-GuiStatus $lblAndroid $lblIphone $lblHotspot $lblFiles
     })
-    $btnHDiag.Add_Click({
-        foreach ($l in Get-StatusText) { Write-Ui $l }
-    })
+    $btnHDiag.Add_Click({ $null = Write-HotspotScanReport })
     $btnDiag.Add_Click({
         foreach ($l in Get-StatusText) { Write-Ui $l }
     })
+    $btnGuideA.Add_Click({ foreach ($l in Get-AndroidGuide) { Write-Ui $l } })
+    $btnGuideI.Add_Click({ foreach ($l in Get-IphoneGuide) { Write-Ui $l } })
     $btnStopAll.Add_Click({
         try { Stop-Android } catch { Write-Ui "خطأ: $($_.Exception.Message)" }
         try { Stop-Hotspot } catch { }
@@ -1179,6 +1338,7 @@ switch ($Action) {
         if (-not [Console]::IsInputRedirected) { Write-Host ''; Write-Host 'Press any key to close...'; $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') }
     }
     'hotspot-diag'  { Get-StatusText | ForEach-Object { Write-Host $_ } }
+    'hotspot-scan'  { $null = Write-HotspotScanReport }
     'stop-all'      { Stop-Android; Stop-Hotspot; Start-IphoneScript -Mode 'off' }
     'status'        { Get-StatusText | ForEach-Object { Write-Host $_ } }
     'selftest'      { exit (Invoke-SelfTest) }
