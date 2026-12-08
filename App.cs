@@ -12,13 +12,56 @@ namespace UsbNetShare
 {
     internal static class Program
     {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int dwProcessId);
+
         [STAThread]
-        private static void Main()
+        private static int Main(string[] args)
         {
+            bool selftest = false;
+            string outFile = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--selftest") selftest = true;
+                if (args[i] == "--out" && i + 1 < args.Length) outFile = args[i + 1];
+            }
+
+            if (selftest) return SelfTest(outFile);
+
             ApplicationConfiguration.Initialize();
             Application.ThreadException += (s, e) => Log.Fatal(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Fatal(e.ExceptionObject as Exception);
             Application.Run(new MainForm());
+            return 0;
+        }
+
+        private static int SelfTest(string outFile)
+        {
+            try { AttachConsole(-1); } catch { }
+            var sb = new StringBuilder();
+            int code;
+            try
+            {
+                Diag d = Diagnostics.Collect();
+                sb.AppendLine("== USB Net Share selftest " + AppEnv.Version + " ==");
+                sb.AppendLine(Diagnostics.Summary(d));
+                sb.AppendLine();
+                sb.AppendLine(Diagnostics.Report(d));
+                sb.AppendLine("RESULT: OK");
+                code = 0;
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("RESULT: FAIL " + ex.GetType().Name + ": " + ex.Message);
+                code = 2;
+            }
+            string text = sb.ToString();
+            try { Console.Out.Write(text); } catch { }
+            if (!string.IsNullOrEmpty(outFile))
+            {
+                try { File.WriteAllText(outFile, text, new UTF8Encoding(false)); } catch { }
+            }
+            return code;
         }
     }
 }
@@ -83,7 +126,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.0.2"; }
+            get { return "1.0.3"; }
         }
     }
 }
@@ -95,15 +138,15 @@ namespace UsbNetShare
     {
         private readonly Label _status = new Label();
         private readonly RichTextBox _report = new RichTextBox();
-        private readonly Button _btnScan = new Button();
-        private readonly Button _btnAndroid = new Button();
-        private readonly Button _btnIphone = new Button();
-        private readonly Button _btnHotspot = new Button();
+        private readonly Button _btnGo = new Button();
         private readonly Button _btnStop = new Button();
+        private readonly Button _btnHotspot = new Button();
+        private readonly Button _btnScan = new Button();
         private readonly Button _btnGuideA = new Button();
         private readonly Button _btnGuideI = new Button();
         private readonly ProgressBar _bar = new ProgressBar();
         private bool _busy;
+        private string _lastHotspot = "";
 
         public MainForm()
         {
@@ -127,7 +170,7 @@ namespace UsbNetShare
             };
             var sub = new Label
             {
-                Text = "نت الكمبيوتر على الموبايل عن طريق الكابل — أندرويد وآيفون",
+                Text = "نت الكمبيوتر على الموبايل عن طريق الكابل — البرنامج بيعرف الموبايل لوحده",
                 Dock = DockStyle.Top,
                 Height = 26,
                 ForeColor = Color.FromArgb(90, 100, 120)
@@ -135,23 +178,24 @@ namespace UsbNetShare
 
             var side = new Panel { Dock = DockStyle.Right, Width = 250, Padding = new Padding(10, 6, 0, 0) };
 
-            Style(_btnScan, "فحص (بدون تغيير)", Color.FromArgb(0, 120, 212));
-            Style(_btnAndroid, "ابدأ — أندرويد", Color.FromArgb(16, 137, 62));
-            Style(_btnIphone, "ابدأ — آيفون", Color.FromArgb(16, 137, 62));
-            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(16, 137, 62));
-            Style(_btnStop, "إيقاف الكل", Color.FromArgb(176, 42, 42));
-            Style(_btnGuideA, "خطوات أندرويد", Color.FromArgb(84, 94, 112));
-            Style(_btnGuideI, "خطوات آيفون", Color.FromArgb(84, 94, 112));
+            Style(_btnGo, "ابدأ المشاركة", Color.FromArgb(16, 137, 62), 15f);
+            Style(_btnStop, "إيقاف الكل", Color.FromArgb(176, 42, 42), 10.5f);
+            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(0, 120, 212), 10.5f);
+            Style(_btnScan, "فحص تاني", Color.FromArgb(84, 94, 112), 10.5f);
+            Style(_btnGuideA, "خطوات أندرويد", Color.FromArgb(120, 128, 142), 10f);
+            Style(_btnGuideI, "خطوات آيفون", Color.FromArgb(120, 128, 142), 10f);
 
             int y = 4;
-            Button[] all = new Button[] { _btnScan, _btnAndroid, _btnIphone, _btnHotspot, _btnStop, _btnGuideA, _btnGuideI };
-            foreach (Button b in all)
+            _btnGo.Left = 10; _btnGo.Top = y; _btnGo.Width = 220; _btnGo.Height = 58;
+            side.Controls.Add(_btnGo);
+            y += 70;
+            Button[] rest = new Button[] { _btnStop, _btnHotspot, _btnScan, _btnGuideA, _btnGuideI };
+            foreach (Button b in rest)
             {
                 b.Left = 10;
                 b.Top = y;
                 b.Width = 220;
                 b.Height = 42;
-                b.Anchor = AnchorStyles.Top | AnchorStyles.Left;
                 side.Controls.Add(b);
                 y += 50;
             }
@@ -163,7 +207,7 @@ namespace UsbNetShare
             _report.Font = new Font("Segoe UI", 10f);
             _report.RightToLeft = RightToLeft.Yes;
             _report.WordWrap = true;
-            _report.Text = "اضغط «فحص (بدون تغيير)» الأول. الفحص بيقرا الجهاز بس ومش بيغيّر أي حاجة." + Environment.NewLine;
+            _report.Text = "بفحص الجهاز..." + Environment.NewLine;
 
             var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 8, 12, 8) };
             host.Controls.Add(_report);
@@ -176,7 +220,7 @@ namespace UsbNetShare
             _status.Dock = DockStyle.Fill;
             _status.TextAlign = ContentAlignment.MiddleRight;
             _status.ForeColor = Color.FromArgb(70, 80, 96);
-            _status.Text = "جاهز.";
+            _status.Text = "بفحص الجهاز...";
             bottom.Controls.Add(_status);
             bottom.Controls.Add(_bar);
 
@@ -186,23 +230,23 @@ namespace UsbNetShare
             Controls.Add(sub);
             Controls.Add(title);
 
-            _btnScan.Click += async (s, e) => await ScanAsync();
-            _btnAndroid.Click += async (s, e) => await AndroidAsync();
-            _btnIphone.Click += async (s, e) => await IphoneAsync();
-            _btnHotspot.Click += async (s, e) => await HotspotAsync();
+            _btnGo.Click += async (s, e) => await GoAsync();
             _btnStop.Click += async (s, e) => await StopAllAsync();
+            _btnHotspot.Click += async (s, e) => await HotspotAsync();
+            _btnScan.Click += async (s, e) => await ScanAsync(true);
             _btnGuideA.Click += (s, e) => ShowGuide("خطوات أندرويد", Guides.Android);
             _btnGuideI.Click += (s, e) => ShowGuide("خطوات آيفون", Guides.Iphone);
+            Shown += async (s, e) => await ScanAsync(false);
         }
 
-        private static void Style(Button b, string text, Color back)
+        private static void Style(Button b, string text, Color back, float size)
         {
             b.Text = text;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
             b.BackColor = back;
             b.ForeColor = Color.White;
-            b.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+            b.Font = new Font("Segoe UI", size, FontStyle.Bold);
             b.Cursor = Cursors.Hand;
         }
 
@@ -210,13 +254,12 @@ namespace UsbNetShare
         {
             _busy = busy;
             _bar.Visible = busy;
-            _btnScan.Enabled = !busy;
-            _btnAndroid.Enabled = !busy;
-            _btnIphone.Enabled = !busy;
+            _btnGo.Enabled = !busy;
+            _btnStop.Enabled = true;
             _btnHotspot.Enabled = !busy;
+            _btnScan.Enabled = !busy;
             _btnGuideA.Enabled = !busy;
             _btnGuideI.Enabled = !busy;
-            _btnStop.Enabled = true;
             _status.Text = busy ? what : "جاهز.";
         }
 
@@ -233,40 +276,32 @@ namespace UsbNetShare
             return new Progress<string>(m => { _status.Text = m; });
         }
 
-        private async Task ScanAsync()
+        private async Task ScanAsync(bool append)
         {
             if (_busy) return;
             SetBusy(true, "بفحص الجهاز...");
             try
             {
                 Diag d = await Task.Run(() => Diagnostics.Collect());
-                _report.Clear();
-                _report.Text = Diagnostics.Report(d);
+                string text = Diagnostics.Summary(d) + Environment.NewLine + Diagnostics.Report(d);
+                if (InvokeRequired) { BeginInvoke(new Action(() => { _report.Text = text; })); }
+                else _report.Text = text;
                 Log.Write("scan: adapters=" + d.Adapters.Count + " uplink=" + d.UplinkName + " wifi=" + d.WifiName);
             }
             catch (Exception ex) { Append("الفحص فشل: " + ex.Message); }
             finally { SetBusy(false, ""); }
         }
 
-        private async Task AndroidAsync()
+        private async Task GoAsync()
         {
             if (_busy) return;
-            SetBusy(true, "بجهّز أدوات أندرويد...");
-            try { Append(await AndroidShare.StartAsync(Progress())); }
-            catch (Exception ex) { Log.Write("android: " + ex); Append("أندرويد: " + ex.Message); }
-            finally { SetBusy(false, ""); }
-        }
-
-        private async Task IphoneAsync()
-        {
-            if (_busy) return;
-            SetBusy(true, "بجهّز الآيفون...");
+            SetBusy(true, "بدوّر على الموبايل...");
             try
             {
                 Diag d = await Task.Run(() => Diagnostics.Collect());
-                Append(await IphoneShare.StartAsync(d, Progress()));
+                Append(await AutoShare.StartAsync(d, Progress()));
             }
-            catch (Exception ex) { Log.Write("iphone: " + ex); Append("آيفون: " + ex.Message); }
+            catch (Exception ex) { Log.Write("go: " + ex); Append("المشاركة: " + ex.Message); }
             finally { SetBusy(false, ""); }
         }
 
@@ -277,7 +312,16 @@ namespace UsbNetShare
             try
             {
                 Settings st = Settings.Load();
-                Append(await Hotspot.StartAsync(st.Ssid, st.Password));
+                string text = await Hotspot.StartAsync(st.Ssid, st.Password);
+                if (text == _lastHotspot)
+                {
+                    _status.Text = "نفس نتيجة المحاولة اللي قبلها — مفيش تغيير.";
+                }
+                else
+                {
+                    _lastHotspot = text;
+                    Append(text);
+                }
             }
             catch (Exception ex) { Log.Write("hotspot: " + ex); Append("الهوت سبوت: " + ex.Message); }
             finally { SetBusy(false, ""); }
