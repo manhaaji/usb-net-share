@@ -10,8 +10,8 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>UsbNetShare</AssemblyName>
     <RootNamespace>UsbNetShare</RootNamespace>
-    <Version>1.2.0</Version>
-    <FileVersion>1.2.0.0</FileVersion>
+    <Version>1.3.0</Version>
+    <FileVersion>1.3.0.0</FileVersion>
     <AssemblyTitle>USB Net Share</AssemblyTitle>
     <Product>USB Net Share</Product>
     <Company>Mazen Khaled</Company>
