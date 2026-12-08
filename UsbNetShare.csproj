@@ -10,8 +10,8 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>UsbNetShare</AssemblyName>
     <RootNamespace>UsbNetShare</RootNamespace>
-    <Version>1.3.0</Version>
-    <FileVersion>1.3.0.0</FileVersion>
+    <Version>1.4.0</Version>
+    <FileVersion>1.4.0.0</FileVersion>
     <AssemblyTitle>USB Net Share</AssemblyTitle>
     <Product>USB Net Share</Product>
     <Company>Mazen Khaled</Company>
@@ -27,5 +27,9 @@
   <ItemGroup>
     <EmbeddedResource Include="iphone_mode.py" />
     <EmbeddedResource Include="libusb0.dll" />
+    <EmbeddedResource Include="driver\install-filter.exe" />
+    <EmbeddedResource Include="driver\libusb0.sys" />
+    <EmbeddedResource Include="driver\libusb0.cat" />
+    <EmbeddedResource Include="driver\libusb0.inf" />
   </ItemGroup>
 </Project>
