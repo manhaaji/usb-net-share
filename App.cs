@@ -164,7 +164,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.0.4"; }
+            get { return "1.0.5"; }
         }
     }
 }
@@ -200,7 +200,7 @@ namespace UsbNetShare
             Text = "USB Net Share";
             RightToLeft = RightToLeft.Yes;
             Font = new Font("Segoe UI", 10f);
-            ClientSize = new Size(1020, 720);
+            ClientSize = new Size(1020, 660);
             MinimumSize = new Size(900, 600);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Navy;
@@ -397,7 +397,7 @@ namespace UsbNetShare
             {
                 Diag d = await Task.Run(() => Diagnostics.Collect());
                 string summary = Diagnostics.Summary(d);
-                string full = summary + Environment.NewLine + Diagnostics.Report(d);
+                string full = Diagnostics.Report(d);
                 _headline.Text = Headline(d);
                 _status.Text = summary.Replace(Environment.NewLine, " ").Trim();
                 if (InvokeRequired) { BeginInvoke(new Action(() => { _report.Text = full; })); }
