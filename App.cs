@@ -179,7 +179,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.0.6"; }
+            get { return "1.1.0"; }
         }
     }
 }
@@ -433,6 +433,8 @@ namespace UsbNetShare
         private async Task GoAsync()
         {
             if (_busy) return;
+            string leftover = await Task.Run(() => Ap.CleanupLeftover());
+            if (!string.IsNullOrEmpty(leftover)) Append(leftover);
             SetBusy(true, "بدوّر على الموبايل...");
             try
             {
@@ -453,13 +455,15 @@ namespace UsbNetShare
                 string ap = await Ap.StartAsync(st.Ssid, st.Password, Progress());
                 if (string.IsNullOrEmpty(ap))
                 {
-                    Append("الشبكة المؤقتة شغّالة (" + Ap.ActiveLabel + "). الشبكة: " + st.Ssid + " — الموبايل يدخل بكلمة السر اللي في الإعدادات.");
+                    Append("الشبكة شغّالة. من الموبايل: Wi-Fi → " + st.Ssid + " → كلمة السر اللي تحت.");
                 }
                 else
                 {
                     Log.Write("AP: every AP mechanism failed, trying the windows tethering manager: " + ap);
                     Append(ap);
-                    Append(await Ap.StartManagerAsync(st.Ssid, st.Password));
+                    string mgr = await Ap.StartManagerAsync(st.Ssid, st.Password);
+                    if (!string.IsNullOrEmpty(mgr)) Append(mgr);
+                    else Append("الشبكة شغّالة من مدير ويندوز. من الموبايل: Wi-Fi → " + st.Ssid + ".");
                 }
             }
             catch (Exception ex) { Log.Write("hotspot: " + ex); Append("الهوت سبوت: " + ex.Message); }
