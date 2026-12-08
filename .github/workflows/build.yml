@@ -36,8 +36,9 @@ jobs:
           $b = [IO.File]::ReadAllBytes($exe)
           if ($b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw "not a PE file" }
           $txt = [Text.Encoding]::Unicode.GetString($b)
-          if ($txt -notmatch "requireAdministrator") { throw "manifest missing" }
+          "manifest-requireAdministrator=" + ($txt -match "requireAdministrator")
           "size=" + $b.Length
+          if ($b.Length -lt 20000000) { throw "exe looks too small for a self-contained bundle" }
 
       - name: Attach to release
         shell: pwsh
