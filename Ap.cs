@@ -114,50 +114,83 @@ namespace UsbNetShare.UsbNetShare
         }
 
         /// <summary>Starts the AP. Returns "" on success, otherwise one short Arabic line.</summary>
+        /// <summary>
+        /// Starts the AP. Returns "" on success, otherwise the block of short Arabic lines the window shows:
+        /// a headline that names every path that was tried, one line per path, and where the detail lives.
+        /// </summary>
         public static async Task<string> StartAsync(string ssid, string pass, IProgress<string> p)
         {
             _lastError = "";
             string first = Choose();
             Log.Write("AP: driver says hosted network = " + (first == "hosted" ? "yes" : "no") + ", trying " + first + " first");
 
-            if (first == "hosted")
+            var order = new List<string>();
+            if (first == "hosted") { order.Add("hosted"); order.Add("wifidirect"); }
+            else { order.Add("wifidirect"); order.Add("hosted"); }
+
+            var lines = new List<string>();
+            foreach (string mech in order)
             {
-                string err = await StartHostedAsync(ssid, pass, p).ConfigureAwait(false);
+                string err = mech == "hosted"
+                    ? await StartHostedAsync(ssid, pass, p).ConfigureAwait(false)
+                    : await StartWiFiDirectAsync(ssid, pass, p).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(err)) return "";
-                Log.Write("AP: hosted network failed: " + err);
+                Log.Write("AP: " + mech + " failed: " + err);
                 _lastError = err;
+                lines.Add("• " + Label(mech) + ": " + Why(mech, err) + ".");
             }
 
-            string err2 = await StartWiFiDirectAsync(ssid, pass, p).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(err2)) return "";
-            Log.Write("AP: wi-fi direct failed: " + err2);
-            _lastError = err2;
+            string mgr = await StartManagerAsync(ssid, pass).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(mgr)) return "";
+            Log.Write("AP: windows tethering manager failed: " + mgr);
+            lines.Add("• " + Label("manager") + ": " + Why("manager", mgr) + ".");
 
-            if (first == "wifidirect")
-            {
-                string err3 = await StartHostedAsync(ssid, pass, p).ConfigureAwait(false);
-                if (string.IsNullOrEmpty(err3)) return "";
-                Log.Write("AP: hosted network failed: " + err3);
-                _lastError = err3;
-            }
-
-            string plain = "البرنامج مش قادر يفتح شبكة على كارت الواي فاي في الجهاز ده.";
-            string e = _lastError ?? "";
-            if (e == "NO_UPLINK") plain = "الكمبيوتر مش متصل بنت دلوقتي، فمفيش نت أشاركه مع الموبايل.";
-            else if (e == "ICS_SERVICE") plain = "خدمة مشاركة الاتصال في ويندوز مش عايزة تشتغل، فقفلت الشبكة تاني.";
-            else if (e == "NO_CONNS") plain = "مكوّن مشاركة الاتصال مش لاقي كروت الشبكة، فقفلت الشبكة تاني.";
-            else if (e == "SHARE_FAILED") plain = "الشبكة اتفتحت بس مشاركة النت عليها فشلت، فقفلت الشبكة تاني.";
-            else if (e.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("0x80070005", StringComparison.OrdinalIgnoreCase) >= 0
-                || e.IndexOf("0x800704EC", StringComparison.OrdinalIgnoreCase) >= 0)
-                plain = "ويندوز رفض يفتح الشبكة بسياسة على الجهاز ده، والبرنامج مش بيغيّر السياسة.";
-            else if (e.IndexOf("adapter", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("الكارت", StringComparison.Ordinal) >= 0
-                || e.IndexOf("مش ظاهر", StringComparison.Ordinal) >= 0)
-                plain = "كارت الواي فاي مش قادر يفتح شبكة. مفيش حاجة اتغيرت على الجهاز.";
             StopHosted();
             StopPublisher();
             if (_icsStarted) { Ics.StopService(); _icsStarted = false; }
-            Log.Write("AP: giving up: " + e);
-            return plain + " (التفاصيل في السجل)";
+            Log.Write("AP: every mechanism refused");
+
+            var sb = new StringBuilder();
+            sb.AppendLine(lines.Count == 2
+                ? "جربت طريقتين، والاتنين رفضوا على الكارت ده:"
+                : "جربت تلات طرق، والتلاتة رفضوا على الكارت ده:");
+            foreach (string l in lines) sb.AppendLine(l);
+            sb.Append("(التفاصيل في السجل)");
+            return sb.ToString().TrimEnd();
+        }
+
+        private static string Label(string mech)
+        {
+            if (mech == "hosted") return "شبكة مستضافة (hosted network)";
+            if (mech == "wifidirect") return "شبكة واي فاي مباشرة (Wi-Fi Direct)";
+            return "هوت سبوت ويندوز";
+        }
+
+        /// <summary>One short Arabic reason. The raw text stays in the log.</summary>
+        private static string Why(string mech, string err)
+        {
+            if (string.IsNullOrEmpty(err)) return "ما اشتغلتش";
+            if (err == "NO_UPLINK") return "الكمبيوتر مش متصل بنت";
+            if (err == "ICS_SERVICE") return "خدمة مشاركة الاتصال مش عايزة تشتغل";
+            if (err == "NO_CONNS") return "مكوّن المشاركة مش لاقي الكروت";
+            if (err == "SHARE_FAILED") return "الشبكة فتحت بس المشاركة فشلت";
+            if (err.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0
+                || err.IndexOf("0x80070005", StringComparison.OrdinalIgnoreCase) >= 0
+                || err.IndexOf("0x800704EC", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "ويندوز رفض بسياسة على الجهاز";
+            if (err.IndexOf("مش ظاهر", StringComparison.Ordinal) >= 0) return "فتحت بس الكارت الافتراضي مش ظاهر";
+            if (mech == "manager")
+            {
+                if (err.IndexOf("مش بيدعم", StringComparison.Ordinal) >= 0) return "الكارت مش بيدعمها";
+                if (err.IndexOf("سياسة", StringComparison.Ordinal) >= 0) return "ويندوز رفض بسياسة على الجهاز";
+                if (err.IndexOf("مفيش رد", StringComparison.Ordinal) >= 0) return "مفيش رد من ويندوز";
+                if (err.IndexOf("مش موصول بالنت", StringComparison.Ordinal) >= 0) return "الكمبيوتر مش متصل بنت";
+                if (err.IndexOf("رفض", StringComparison.Ordinal) >= 0) return "ويندوز رفض يشغّله";
+                return "ما اشتغلتش";
+            }
+            if (mech == "hosted" && err.StartsWith("netsh start hostednetwork", StringComparison.OrdinalIgnoreCase))
+                return "الكارت رفض يشغّلها";
+            return "ما اشتغلتش";
         }
 
         private static async Task<string> StartHostedAsync(string ssid, string pass, IProgress<string> p)
@@ -169,7 +202,7 @@ namespace UsbNetShare.UsbNetShare
 
             string start = Proc.Run("netsh.exe", "wlan start hostednetwork", 40000);
             Log.Write("netsh start hostednetwork: " + start);
-            if (start.IndexOf("started", StringComparison.OrdinalIgnoreCase) < 0)
+            if (!HostedStarted(start))
                 return "netsh start hostednetwork: " + Short(start);
 
             string nic = await WaitForAdapterAsync("Hosted Network", 10).ConfigureAwait(false);
@@ -185,6 +218,22 @@ namespace UsbNetShare.UsbNetShare
             SaveState("hosted", nic, ssid);
             Log.Write("AP: hosted network up on " + nic);
             return "";
+        }
+
+        /// <summary>
+        /// netsh answers "The hosted network started." on success and "The hosted network couldn't be
+        /// started." on refusal, and both contain the word started, so the refusal used to be read as
+        /// success. This asks for the success wording and rejects every negative form.
+        /// </summary>
+        private static bool HostedStarted(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            if (text.IndexOf("started", StringComparison.OrdinalIgnoreCase) < 0) return false;
+            if (text.IndexOf("couldn't", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (text.IndexOf("could not", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (text.IndexOf("cannot", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (text.IndexOf("not started", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return true;
         }
 
         private static async Task<string> StartWiFiDirectAsync(string ssid, string pass, IProgress<string> p)
