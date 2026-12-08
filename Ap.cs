@@ -153,6 +153,8 @@ namespace UsbNetShare.UsbNetShare
             else if (e.IndexOf("adapter", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("الكارت", StringComparison.Ordinal) >= 0
                 || e.IndexOf("مش ظاهر", StringComparison.Ordinal) >= 0)
                 plain = "كارت الواي فاي مش قادر يفتح شبكة. مفيش حاجة اتغيرت على الجهاز.";
+            StopHosted();
+            StopPublisher();
             if (_icsStarted) { Ics.StopService(); _icsStarted = false; }
             Log.Write("AP: giving up: " + e);
             return plain + " (التفاصيل في السجل)";
