@@ -433,6 +433,49 @@ namespace UsbNetShare
             return found;
         }
 
+        /// <summary>Read-only dump of the values that gate the hotspot and Wi-Fi Direct, whatever they are.</summary>
+        public static List<string> PolicyDump()
+        {
+            var lines = new List<string>();
+            string[] names = { "AllowWiFiHotSpotReporting", "AllowInternetSharing", "AllowWiFiDirect" };
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\PolicyManager\current\device\WiFi"))
+                {
+                    foreach (string n in names)
+                    {
+                        object v = k == null ? null : k.GetValue(n);
+                        lines.Add(n + " = " + (v == null ? "مش موجود" : Convert.ToString(v)));
+                    }
+                }
+            }
+            catch (Exception ex) { lines.Add("قراءة سياسة الواي فاي فشلت: " + ex.Message); }
+            foreach (string n in new string[] { "AllowInternetSharing", "AllowWiFiDirect" })
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\PolicyManager\default\WiFi\" + n))
+                    {
+                        object v = k == null ? null : k.GetValue("Value");
+                        lines.Add("default\\" + n + " = " + (v == null ? "مش موجود" : Convert.ToString(v)));
+                    }
+                }
+                catch (Exception ex) { lines.Add("default\\" + n + " قراءتها فشلت: " + ex.Message); }
+            }
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\Network Connections"))
+                {
+                    object v = k == null ? null : k.GetValue("NC_ShowSharedAccessUI");
+                    lines.Add("NC_ShowSharedAccessUI = " + (v == null ? "مش موجود" : Convert.ToString(v)));
+                }
+            }
+            catch (Exception ex) { lines.Add("قراءة سياسة مشاركة الاتصال فشلت: " + ex.Message); }
+            lines.Add("خدمة SharedAccess (ICS): " + ServiceState("SharedAccess"));
+            lines.Add("خدمة icssvc (الهوت سبوت): " + ServiceState("icssvc"));
+            return lines;
+        }
+
         /// <summary>NC_ShowSharedAccessUI=0 hides the sharing UI. It does NOT block the hotspot API.</summary>
         public static bool SharingUiHidden()
         {
@@ -515,6 +558,8 @@ namespace UsbNetShare
             sb.AppendLine();
             sb.AppendLine("== الهوت سبوت ==");
             sb.AppendLine("دعم الدرايفر: " + Hotspot.WifiDirectLine());
+            sb.AppendLine("الطريقة اللي البرنامج هيستخدمها: " + (Ap.DriverHostsNetwork() ? "شبكة مستضافة (hosted network)" : "Wi-Fi Direct group owner"));
+            foreach (string line in Diagnostics.PolicyDump()) sb.AppendLine("سياسة: " + line);
             sb.AppendLine();
             sb.AppendLine("== الخدمات ==");
             sb.AppendLine("WLAN AutoConfig (WlanSvc): " + d.WlanSvc);
