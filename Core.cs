@@ -606,6 +606,37 @@ namespace UsbNetShare
             return Proc.Run(AdbPath, "devices", 30000);
         }
 
+        /// <summary>
+        /// gnirehtet usage: "gnirehtet run [serial] [-d ...] [-p ...] [-r ...]".
+        /// At most one positional argument, and only when more than one device is attached.
+        /// </summary>
+        public static string BuildRunArgs(int deviceCount, string serial)
+        {
+            if (deviceCount <= 1) return "run";
+            if (string.IsNullOrWhiteSpace(serial) || serial.IndexOf(' ') >= 0) return "run";
+            return "run " + serial;
+        }
+
+        /// <summary>The one useful line out of gnirehtet's output; the rest stays in the log.</summary>
+        public static string FirstError(string output)
+        {
+            if (string.IsNullOrWhiteSpace(output)) return "(مفيش أي رسالة من Gnirehtet نفسه)";
+            foreach (string raw in output.Split('\n'))
+            {
+                string l = raw.Trim();
+                if (l.Length == 0) continue;
+                if (l.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase)) return l;
+            }
+            foreach (string raw in output.Split('\n'))
+            {
+                string l = raw.Trim();
+                if (l.Length == 0) continue;
+                if (l.StartsWith("gnirehtet run", StringComparison.OrdinalIgnoreCase)) return "الاستخدام الصح: " + l;
+                return l;
+            }
+            return "(مفيش أي رسالة من Gnirehtet نفسه)";
+        }
+
         public static async Task<string> StartAsync(IProgress<string> p)
         {
             await EnsureAsync(p).ConfigureAwait(false);
@@ -638,8 +669,10 @@ namespace UsbNetShare
 
             StopRelay();
             var sb = new StringBuilder();
+            string runArgs = BuildRunArgs(ready.Count, _serial);
+            Log.Write("gnirehtet " + runArgs);
             if (p != null) p.Report("بشغّل الـ relay...");
-            _relay = Proc.Start(GnirehtetPath, "run -s " + _serial, Path.GetDirectoryName(GnirehtetPath));
+            _relay = Proc.Start(GnirehtetPath, runArgs, Path.GetDirectoryName(GnirehtetPath));
             if (_relay != null)
             {
                 _relay.OutputDataReceived += (o, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
@@ -656,9 +689,9 @@ namespace UsbNetShare
 
             if (!alive)
             {
-                Log.Write("gnirehtet exited: " + outp);
-                if (outp.Length == 0) outp = "(مفيش أي رسالة من Gnirehtet نفسه)";
-                return "Gnirehtet وقف فوراً. اللي طلعه:" + Environment.NewLine + outp;
+                Log.Write("gnirehtet exited (" + runArgs + "): " + outp);
+                return "Gnirehtet وقف فوراً: " + FirstError(outp) + Environment.NewLine +
+                       "(الأمر اللي اتشغّل: gnirehtet " + runArgs + " — التفاصيل الكاملة في السجل)";
             }
             return "شغّال: نت الكمبيوتر بقى على الموبايل عن طريق الكابل.";
         }
