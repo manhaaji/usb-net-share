@@ -85,6 +85,8 @@ namespace UsbNetShare
                 sb.AppendLine(Diagnostics.Summary(d));
                 sb.AppendLine();
                 sb.AppendLine(Diagnostics.Report(d));
+                sb.AppendLine("AP mechanism chosen from the driver: " + Ap.Choose()
+                    + " (hosted network supported: " + (Ap.DriverHostsNetwork() ? "yes" : "no") + ")");
                 sb.AppendLine("gnirehtet args, 1 device : gnirehtet " + AndroidShare.BuildRunArgs(1, "SERIAL123"));
                 sb.AppendLine("gnirehtet args, 2 devices: gnirehtet " + AndroidShare.BuildRunArgs(2, "SERIAL123"));
                 sb.AppendLine("usage check (must be 'run' or 'run <serial>'): "
@@ -448,7 +450,17 @@ namespace UsbNetShare
             try
             {
                 Settings st = Settings.Load();
-                Append(await Hotspot.StartAsync(st.Ssid, st.Password));
+                string ap = await Ap.StartAsync(st.Ssid, st.Password, Progress());
+                if (string.IsNullOrEmpty(ap))
+                {
+                    Append("الشبكة المؤقتة شغّالة (" + Ap.ActiveLabel + "). الشبكة: " + st.Ssid + " — الموبايل يدخل بكلمة السر اللي في الإعدادات.");
+                }
+                else
+                {
+                    Log.Write("AP: every AP mechanism failed, trying the windows tethering manager: " + ap);
+                    Append(ap);
+                    Append(await Ap.StartManagerAsync(st.Ssid, st.Password));
+                }
             }
             catch (Exception ex) { Log.Write("hotspot: " + ex); Append("الهوت سبوت: " + ex.Message); }
             finally { SetBusy(false, ""); }
@@ -463,6 +475,7 @@ namespace UsbNetShare
                 await Task.Run(() => AndroidShare.Stop());
                 Append("أندرويد: اتوقف.");
                 Append(IphoneShare.Stop());
+                Append(Ap.Stop());
                 Append(await Hotspot.StopAsync());
                 Append("كل حاجة رجعت زي ما كانت.");
             }
