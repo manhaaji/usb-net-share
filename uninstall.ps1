@@ -1,4 +1,4 @@
-<#
+﻿<#
   USB Net Share - uninstaller (per user).
   Stops everything, removes shortcuts, the "Apps & features" entry and the
   program files. Driver changes made by the iPhone one-time setup are NOT
@@ -8,6 +8,7 @@
 param([switch]$KeepFiles)
 
 $ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $Dest = Join-Path $env:LOCALAPPDATA 'Programs\UsbNetShare'
 $here = Split-Path -Parent $PSCommandPath
 if (-not (Test-Path $Dest)) { $Dest = $here }
