@@ -124,6 +124,152 @@ namespace UsbNetShare.UsbNetShare
             catch (Exception ex) { Log.Write("iphone: status: " + ex.Message); return "الآيفون: مش قادر أقرا حالته."; }
         }
 
+        // ---------------------------------------------------------------- install
+
+        private static string BackupPath { get { return Path.Combine(AppEnv.DataDir, "iphone-backup.txt"); } }
+
+        /// <summary>The exact filter lists the device had before we touched it, so restore can be exact.</summary>
+        private static void SaveSnapshot(string id, string[] lower, string[] upper)
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("instance=" + id);
+                sb.AppendLine("lower=" + (lower == null ? "" : string.Join(";", lower)));
+                sb.AppendLine("upper=" + (upper == null ? "" : string.Join(";", upper)));
+                File.WriteAllText(BackupPath, sb.ToString(), new UTF8Encoding(false));
+                Log.Write("iphone: snapshot saved for " + id);
+            }
+            catch (Exception ex) { Log.Write("iphone: snapshot: " + ex.Message); }
+        }
+
+        private static string[] ReadSnapshotLower()
+        {
+            try
+            {
+                if (!File.Exists(BackupPath)) return null;
+                foreach (string line in File.ReadAllLines(BackupPath))
+                {
+                    int i = line.IndexOf('=');
+                    if (i <= 0) continue;
+                    if (line.Substring(0, i).Trim() != "lower") continue;
+                    string v = line.Substring(i + 1).Trim();
+                    if (v.Length == 0) return new string[0];
+                    return v.Split(';');
+                }
+            }
+            catch (Exception ex) { Log.Write("iphone: read snapshot: " + ex.Message); }
+            return null;
+        }
+
+        /// <summary>Unpacks the driver files that travel inside the exe.</summary>
+        public static string EnsureDriverFiles()
+        {
+            try
+            {
+                string dir = Path.Combine(AppEnv.DataDir, "driver");
+                Directory.CreateDirectory(dir);
+                foreach (string name in new string[] { "install-filter.exe", "libusb0.sys", "libusb0.cat", "libusb0.inf" })
+                {
+                    string dst = Path.Combine(dir, name);
+                    if (File.Exists(dst) && new FileInfo(dst).Length > 1000) continue;
+                    using (Stream s = typeof(IphoneDriver).Assembly.GetManifestResourceStream("UsbNetShare.driver." + name))
+                    {
+                        if (s == null) { Log.Write("iphone: resource missing: " + name); return null; }
+                        using (FileStream f = File.Create(dst)) s.CopyTo(f);
+                    }
+                }
+                return dir;
+            }
+            catch (Exception ex) { Log.Write("iphone: driver files: " + ex.Message); return null; }
+        }
+
+        /// <summary>
+        /// Puts the filter on the iPhone, detaches Apple's lower filter, and sets the safe configuration,
+        /// which is the mirror of Restore(). Only runs when the user asks for it.
+        /// </summary>
+        public static List<string> Install()
+        {
+            var lines = new List<string>();
+            if (!Diagnostics.IsAdmin()) { lines.Add("تسطيب درايفر الكابل محتاج صلاحية مدير."); return lines; }
+            List<string> devs = CompositeInstances();
+            if (devs.Count == 0) { lines.Add("وصّل كابل الآيفون الأول، وبعدها جرّب تاني. ما اتغيّرش حاجة."); return lines; }
+
+            string dir = EnsureDriverFiles();
+            if (dir == null) { lines.Add("ملفات الدرايفر اللي جوه البرنامج مش موجودة. التفاصيل في السجل."); return lines; }
+
+            string first = devs[0];
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(EnumRoot + first))
+                {
+                    if (k != null) SaveSnapshot(first, k.GetValue("LowerFilters") as string[], k.GetValue("UpperFilters") as string[]);
+                }
+            }
+            catch (Exception ex) { Log.Write("iphone: snapshot read: " + ex.Message); }
+
+            string r = Proc.Run(Path.Combine(dir, "install-filter.exe"), "install --device=USB\\VID_05AC&PID_12A8", 90000);
+            Log.Write("iphone: install-filter: " + OneLine(r));
+
+            try
+            {
+                string sys = Path.Combine(Environment.SystemDirectory, @"drivers\libusb0.sys");
+                string src = Path.Combine(dir, "libusb0.sys");
+                if (File.Exists(src) && !File.Exists(sys)) File.Copy(src, sys, true);
+                string started = Proc.Run("sc.exe", "start libusb0", 30000);
+                Log.Write("iphone: sc start libusb0: " + OneLine(started));
+            }
+            catch (Exception ex) { Log.Write("iphone: sys/service: " + ex.Message); }
+
+            foreach (string dev in devs)
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(EnumRoot + dev, true))
+                    {
+                        if (k != null)
+                        {
+                            string[] low = k.GetValue("LowerFilters") as string[];
+                            bool apple = false;
+                            if (low != null) foreach (string s in low) if (string.Equals(s, AppleService, StringComparison.OrdinalIgnoreCase)) apple = true;
+                            if (apple)
+                            {
+                                var rest = new List<string>();
+                                foreach (string s in low) if (!string.Equals(s, AppleService, StringComparison.OrdinalIgnoreCase)) rest.Add(s);
+                                if (rest.Count > 0) k.SetValue("LowerFilters", rest.ToArray(), RegistryValueKind.MultiString);
+                                else k.DeleteValue("LowerFilters", false);
+                            }
+                            using (RegistryKey dp = k.CreateSubKey("Device Parameters", true))
+                            {
+                                dp.SetValue("OriginalConfigurationValue", 2, RegistryValueKind.DWord);
+                                dp.SetValue("AltConfigurationValue", 0, RegistryValueKind.DWord);
+                            }
+                            string drv = k.GetValue("Driver") as string;
+                            if (!string.IsNullOrEmpty(drv))
+                            {
+                                using (RegistryKey c = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + drv, true))
+                                    c.SetValue("EnumeratorClass", new byte[] { 0x02, 0x00, 0x00 }, RegistryValueKind.Binary);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { Log.Write("iphone: install reg " + dev + ": " + ex.Message); }
+                try { Proc.Run("pnputil.exe", "/restart-device \"" + dev + "\"", 25000); } catch { }
+            }
+
+            string probe = RunChild("--mode-probe");
+            if (probe != null && probe.StartsWith("MODE ok=1", StringComparison.Ordinal))
+            {
+                lines.Add("سطّبت درايفر الكابل، والآيفون بقى مجاوب.");
+                lines.Add("دوس «شغّل النت على الآيفون» دلوقتي.");
+            }
+            else
+            {
+                lines.Add("سطّبت درايفر الكابل، بس الآيفون لسه مش مجاوب. افصل الكابل ورجّعه، وبعدها «افحص الآيفون».");
+            }
+            return lines;
+        }
+
         // ---------------------------------------------------------------- restore
 
         /// <summary>
@@ -163,11 +309,21 @@ namespace UsbNetShare.UsbNetShare
                         string[] low = k.GetValue("LowerFilters") as string[];
                         bool apple = false;
                         if (low != null) foreach (string s in low) if (string.Equals(s, AppleService, StringComparison.OrdinalIgnoreCase)) apple = true;
-                        if (!apple && ServiceExists(AppleService))
+                        if (!apple)
                         {
-                            k.SetValue("LowerFilters", new string[] { AppleService }, RegistryValueKind.MultiString);
-                            lines.Add("رجّعت فلتر آبل زي الأول.");
-                            changed = true;
+                            string[] snap = ReadSnapshotLower();
+                            if (snap != null && snap.Length > 0)
+                            {
+                                k.SetValue("LowerFilters", snap, RegistryValueKind.MultiString);
+                                lines.Add("رجّعت فلاتر الجهاز زي ما كانت قبل التسطيب.");
+                                changed = true;
+                            }
+                            else if (ServiceExists(AppleService))
+                            {
+                                k.SetValue("LowerFilters", new string[] { AppleService }, RegistryValueKind.MultiString);
+                                lines.Add("رجّعت فلتر آبل زي الأول.");
+                                changed = true;
+                            }
                         }
 
                         using (RegistryKey dp = k.OpenSubKey("Device Parameters", true))
@@ -259,6 +415,7 @@ namespace UsbNetShare.UsbNetShare
 
             if (!changed)
                 return new List<string> { "مفيش حاجة محتاجة ترجع." };
+            try { if (File.Exists(BackupPath)) File.Delete(BackupPath); } catch { }
 
             lines.Add("خلصت. لو الآيفون موصول، افصل الكابل ورجّعه تاني.");
             return lines;
@@ -342,6 +499,10 @@ namespace UsbNetShare.UsbNetShare
 
                 List<string> again = Restore();
                 Check("second restore is a no-op", again.Count == 1 && again[0] == "مفيش حاجة محتاجة ترجع.", string.Join(" | ", again));
+                string dir = EnsureDriverFiles();
+                Check("driver files unpack", dir != null && File.Exists(Path.Combine(dir, "install-filter.exe")) && new FileInfo(Path.Combine(dir, "install-filter.exe")).Length > 10000, dir ?? "(null)");
+                List<string> inst = Install();
+                Check("install refuses with no phone", inst.Count == 1 && inst[0].IndexOf("وصّل كابل الآيفون", StringComparison.Ordinal) >= 0, string.Join(" | ", inst));
                 string probeLine = Probe();
                 Check("read-only probe is safe with no phone", probeLine.IndexOf("ما غيّرتش حاجة", StringComparison.Ordinal) >= 0, probeLine);
                 string sw = SwitchAsync(null).GetAwaiter().GetResult();
