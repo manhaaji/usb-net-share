@@ -424,6 +424,54 @@ namespace UsbNetShare
             return found;
         }
 
+        public static string Summary(Diag d)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("ويندوز: " + d.OsName + (d.IsAdmin ? " — البرنامج شغّال بصلاحية مدير." : " — مفيش صلاحية مدير! اقفل البرنامج وافتحه كمسؤول."));
+
+            if (d.HasWireless)
+            {
+                string st = "مقفول";
+                foreach (AdapterInfo a in d.Adapters)
+                {
+                    if (a.Name == d.WifiName && a.Status == "Up") st = "شغّال";
+                }
+                sb.AppendLine("كارت الواي فاي: " + d.WifiName + " — " + st + ".");
+            }
+            else sb.AppendLine("كارت الواي فاي: مش موجود — الهوت سبوت مش هينفع، بس الشير بالكابل شغال عادي.");
+
+            sb.AppendLine(string.IsNullOrEmpty(d.UplinkName)
+                ? "النت على الكمبيوتر: مش لاقي اتصال نت أشاركه."
+                : "النت على الكمبيوتر: جاي من " + d.UplinkName + ".");
+
+            if (d.PolicyLocks.Count == 0) sb.AppendLine("قفل سياسة على الهوت سبوت: مفيش.");
+            else
+            {
+                sb.AppendLine("قفل سياسة على الهوت سبوت: أيوه — " + string.Join(" ، ", d.PolicyLocks.ToArray()) + ". البرنامج مش بيغيّر السياسة.");
+            }
+
+            sb.AppendLine(d.HasIphoneNic
+                ? "آيفون: ظاهر ككارت شبكة (" + d.IphoneName + ") — جاهز للمشاركة."
+                : "آيفون: مش ظاهر ككارت شبكة دلوقتي.");
+
+            string dev = "";
+            try { dev = AndroidShare.Devices(); } catch { }
+            if (dev.IndexOf("\tdevice", StringComparison.OrdinalIgnoreCase) >= 0)
+                sb.AppendLine("أندرويد: موبايل متعرّف عليه عن طريق adb — جاهز.");
+            else if (dev.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
+                sb.AppendLine("أندرويد: موصول بس لازم توافق على رسالة «Allow USB debugging» على شاشة الموبايل.");
+            else
+                sb.AppendLine("أندرويد: مفيش موبايل متعرّف عليه عن طريق adb.");
+
+            sb.AppendLine();
+            if (!d.IsAdmin) sb.Append("محتاج تشغّل البرنامج كمسؤول الأول.");
+            else if (d.HasIphoneNic || dev.IndexOf("\tdevice", StringComparison.OrdinalIgnoreCase) >= 0)
+                sb.Append("جاهز: اضغط «ابدأ المشاركة».");
+            else
+                sb.Append("وصّل الموبايل بالكابل واضغط «ابدأ المشاركة» — البرنامج هيعرف نوعه لوحده.");
+            return sb.ToString();
+        }
+
         public static string Report(Diag d)
         {
             var sb = new StringBuilder();
@@ -618,22 +666,104 @@ namespace UsbNetShare
     {
         private static NetworkOperatorTetheringManager _mgr;
 
-        public static string State()
+        private static string Explain(TetheringCapability cap)
         {
-            try
+            switch (cap)
             {
-                if (_mgr == null) return "متوقفة";
-                return _mgr.TetheringOperationalState.ToString();
+                case TetheringCapability.Enabled: return " — الجهاز بيسمح بالهوت سبوت.";
+                case TetheringCapability.DisabledByGroupPolicy: return " — ممنوع بسياسة مجموعة (Group Policy) من اللي بيدير الجهاز. البرنامج مش بيغيّر السياسة.";
+                case TetheringCapability.DisabledByHardwareLimitation: return " — كارت الواي فاي نفسه مش بيدعم الهوت سبوت. مفيش سوفتوير يحل ده.";
+                case TetheringCapability.DisabledByOperator: return " — مشغّل الشبكة رافض الهوت سبوت.";
+                case TetheringCapability.DisabledBySku: return " — نسخة ويندوز دي مش فيها ميزة الهوت سبوت.";
+                case TetheringCapability.DisabledByRequiredAppNotInstalled: return " — محتاج تطبيق مشغّل الهوت سبوت مش متسطّب.";
+                case TetheringCapability.DisabledBySystemCapability: return " — ويندوز نفسه قافل الإمكانية (System capability).";
+                case TetheringCapability.DisabledDueToUnknownCause: return " — ويندوز قافلها من غير سبب مذكور.";
+                default: return " — حالة غير معروفة: " + cap;
             }
-            catch { return "غير معروفة"; }
+        }
+
+        private static string Line(string text, string label)
+        {
+            foreach (string raw in text.Split('\n'))
+            {
+                string l = raw.Trim();
+                if (!l.StartsWith(label, StringComparison.OrdinalIgnoreCase)) continue;
+                int i = l.IndexOf(':');
+                if (i < 0) continue;
+                return l.Substring(i + 1).Trim();
+            }
+            return "";
+        }
+
+        public static string WifiDirectLine()
+        {
+            string drivers = Proc.Run("netsh.exe", "wlan show drivers", 25000);
+            string caps = Proc.Run("netsh.exe", "wlan show wirelesscapabilities", 25000);
+            var parts = new List<string>();
+            string hosted = Line(drivers, "Hosted network supported");
+            if (!string.IsNullOrEmpty(hosted)) parts.Add("شبكة مستضافة (Hosted network): " + hosted);
+            string wfd = Line(caps, "Wi-Fi Direct device");
+            if (!string.IsNullOrEmpty(wfd)) parts.Add("Wi-Fi Direct device: " + wfd);
+            string wfd2 = Line(drivers, "Wi-Fi Direct");
+            if (!string.IsNullOrEmpty(wfd2)) parts.Add("Wi-Fi Direct: " + wfd2);
+            if (parts.Count == 0) return "مش قادر أقرا دعم Wi-Fi Direct من الدرايفر.";
+            return string.Join(" | ", parts.ToArray());
+        }
+
+        private static string ExplainStatus(TetheringOperationStatus st)
+        {
+            switch (st)
+            {
+                case TetheringOperationStatus.Success: return " — شغّال.";
+                case TetheringOperationStatus.WiFiDeviceOff: return " — كارت الواي فاي مقفول.";
+                case TetheringOperationStatus.MobileBroadbandDeviceOff: return " — جهاز الموبايل برودباند مقفول.";
+                case TetheringOperationStatus.EntitlementCheckFailure: return " — خط الشبكة رفض (Entitlement).";
+                case TetheringOperationStatus.EntitlementCheckTimeout: return " — التحقق من خط الشبكة خد وقت زيادة.";
+                case TetheringOperationStatus.OperationInProgress: return " — فيه عملية شغالة بالفعل.";
+                case TetheringOperationStatus.NetworkLimitedConnectivity: return " — الاتصال محدود.";
+                case TetheringOperationStatus.BluetoothDeviceOff: return " — البلوتوث مقفول.";
+                default: return " — ويندوز رجّع " + st + " من غير تفسير.";
+            }
         }
 
         public static async Task<string> StartAsync(string ssid, string pass)
         {
+            var sb = new StringBuilder();
             ConnectionProfile profile = NetworkInformation.GetInternetConnectionProfile();
             if (profile == null) return "مفيش اتصال نت على الكمبيوتر أشاركه.";
 
-            _mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+            sb.AppendLine("الاتصال اللي هيتشارك: " + profile.ProfileName);
+
+            TetheringCapability cap;
+            try
+            {
+                cap = NetworkOperatorTetheringManager.GetTetheringCapabilityFromConnectionProfile(profile);
+                sb.AppendLine("إمكانية الهوت سبوت: " + cap + Explain(cap));
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("مش قادر أقرا إمكانية الهوت سبوت: " + ex.Message);
+                return sb.ToString();
+            }
+
+            sb.AppendLine(WifiDirectLine());
+
+            if (cap != TetheringCapability.Enabled)
+            {
+                sb.Append("الخلاصة: الهوت سبوت مش هيفتح على الجهاز ده، والسبب مكتوب فوق. الشير بالكابل مش محتاج هوت سبوت.");
+                return sb.ToString();
+            }
+
+            try
+            {
+                _mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
+                sb.AppendLine("حالة الهوت سبوت قبل التشغيل: " + _mgr.TetheringOperationalState);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("مش قادر أفتح مدير الهوت سبوت: " + ex.Message);
+                return sb.ToString();
+            }
 
             if (!string.IsNullOrWhiteSpace(ssid) && !string.IsNullOrWhiteSpace(pass) && pass.Length >= 8)
             {
@@ -646,7 +776,7 @@ namespace UsbNetShare
                 }
                 catch (Exception ex)
                 {
-                    Log.Write("ConfigureAccessPoint: " + ex.Message);
+                    sb.AppendLine("(اسم الشبكة اتساب زي ما هو: " + ex.Message + ")");
                 }
             }
 
@@ -658,30 +788,20 @@ namespace UsbNetShare
             }
             catch (Exception ex)
             {
-                Log.Write("StartTethering: " + ex);
-                return "ويندوز رفض تشغيل الهوت سبوت: " + ex.Message;
+                sb.AppendLine("ويندوز رمى استثناء وقت التشغيل: " + ex.Message);
+                return sb.ToString();
             }
+
+            sb.AppendLine("نتيجة أمر التشغيل: " + st + ExplainStatus(st));
+            sb.AppendLine("حالة الهوت سبوت بعد التشغيل: " + _mgr.TetheringOperationalState);
 
             if (st == TetheringOperationStatus.Success)
             {
                 string name = "";
                 try { name = _mgr.GetCurrentAccessPointConfiguration().Ssid; } catch { }
-                return "الهوت سبوت شغّال" + (string.IsNullOrEmpty(name) ? "" : " — اسم الشبكة: " + name) + ".";
+                if (!string.IsNullOrEmpty(name)) sb.AppendLine("اسم الشبكة: " + name);
             }
-
-            switch (st)
-            {
-                case TetheringOperationStatus.WiFiDeviceOff:
-                    return "كارت الواي فاي مقفول، فمش قادر أشغّل الهوت سبوت. افتح الواي فاي وجرّب تاني.";
-                case TetheringOperationStatus.EntitlementCheckFailure:
-                    return "خط المشغّل رفض تشغيل الهوت سبوت (Entitlement check فشل).";
-                case TetheringOperationStatus.NetworkLimitedConnectivity:
-                    return "الاتصال الحالي محدود، فالهوت سبوت مش هيشتغل كويس.";
-                case TetheringOperationStatus.OperationInProgress:
-                    return "فيه عملية هوت سبوت شغالة بالفعل. استنى شوية.";
-                default:
-                    return "ويندوز رفض تشغيل الهوت سبوت (الحالة: " + st + "). لو الجهاز بتاع شركة، القفل ده جاي من إدارة الجهاز والبرنامج مش بيغيّره.";
-            }
+            return sb.ToString();
         }
 
         public static async Task<string> StopAsync()
@@ -705,84 +825,30 @@ namespace UsbNetShare
 {
     internal static class IphoneShare
     {
-        public static string Dir { get { return Path.Combine(AppEnv.DataDir, "iphone"); } }
-
-        public static void EnsureAssets()
-        {
-            Directory.CreateDirectory(Dir);
-            Assembly asm = Assembly.GetExecutingAssembly();
-            foreach (string res in asm.GetManifestResourceNames())
-            {
-                string file = null;
-                if (res.EndsWith("iphone_mode.py", StringComparison.OrdinalIgnoreCase)) file = "iphone_mode.py";
-                if (res.EndsWith("libusb0.dll", StringComparison.OrdinalIgnoreCase)) file = "libusb0.dll";
-                if (file == null) continue;
-                string dest = Path.Combine(Dir, file);
-                if (File.Exists(dest) && new FileInfo(dest).Length > 0) continue;
-                using (Stream s = asm.GetManifestResourceStream(res))
-                using (FileStream fs = File.Create(dest))
-                {
-                    s.CopyTo(fs);
-                }
-            }
-        }
-
-        private static string PythonExe()
-        {
-            if (Proc.OnPath("python.exe")) return "python";
-            if (Proc.OnPath("py.exe")) return "py";
-            if (Proc.OnPath("python3.exe")) return "python3";
-            return null;
-        }
-
-        public static string CheckPrereqs(out string python)
-        {
-            python = PythonExe();
-            if (python == null)
-                return "مسار الآيفون محتاج Python 3 على الجهاز (مش موجود). سطّبه من python.org وفعّل «Add python.exe to PATH»، وبعدها ارجع للبرنامج.";
-            string outp = Proc.Run(python, "-c \"import usb.core; print('ok')\"", 30000);
-            if (!outp.Contains("ok"))
-                return "محتاج مكتبة pyusb: افتح CMD واكتب  pip install pyusb  وبعدها جرّب تاني.\n" + outp.Trim();
-            return null;
-        }
-
-        public static string SwitchToNcm(string python)
-        {
-            EnsureAssets();
-            string outp = Proc.Run(python, "\"" + Path.Combine(Dir, "iphone_mode.py") + "\" set 3", 30000, Dir);
-            Log.Write("iphone_mode set 3: " + outp);
-            return outp;
-        }
-
-        public static string Mode(string python)
-        {
-            EnsureAssets();
-            return Proc.Run(python, "\"" + Path.Combine(Dir, "iphone_mode.py") + "\" get", 20000, Dir);
-        }
+        private static string _sharedNic = "";
 
         public static async Task<string> StartAsync(Diag d, IProgress<string> p)
         {
-            string python;
-            string problem = CheckPrereqs(out python);
-            if (problem != null) return problem;
+            string nic = d.IphoneName;
 
-            if (p != null) p.Report("بحوّل الآيفون لوضع Ethernet بالكابل...");
-            string outp = SwitchToNcm(python);
-            if (outp.Contains("rejected"))
-                return "الآيفون رفض التحويل. افصل الكابل ووصّله تاني، وقفل أي برنامج بيستخدم الموبايل (iTunes / Photos)، وجرّب تاني.\n" + outp.Trim();
-            if (outp.Contains("not reachable"))
-                return "الآيفون مش ظاهر لمكتبة libusb. محتاج خطوة الإعداد مرة واحدة (فلتر libusb-win32 على جهاز الآيفون). الخطوات في «خطوات آيفون».\n" + outp.Trim();
-
-            if (p != null) p.Report("بستنى ويندوز يشوف كارت الشبكة الجديد...");
-            string nic = "";
-            for (int i = 0; i < 20; i++)
-            {
-                await Task.Delay(1000).ConfigureAwait(false);
-                Diag now = Diagnostics.Collect();
-                if (now.HasIphoneNic) { nic = now.IphoneName; break; }
-            }
             if (string.IsNullOrEmpty(nic))
-                return "الآيفون اتحوّل بس ويندوز لسه مش شايف كارت شبكة جديد. افصل الكابل ووصّله تاني بعد التحويل، أو سطّب درايفر Apple (iTunes / Apple Devices).";
+            {
+                if (p != null) p.Report("بدوّر على كارت شبكة الآيفون...");
+                for (int i = 0; i < 8; i++)
+                {
+                    await Task.Delay(1000).ConfigureAwait(false);
+                    Diag now = Diagnostics.Collect();
+                    if (now.HasIphoneNic) { nic = now.IphoneName; break; }
+                }
+            }
+
+            if (string.IsNullOrEmpty(nic))
+            {
+                return "ويندوز مش شايف الآيفون ككارت شبكة. اعمل التلاتة دول بالترتيب:" + Environment.NewLine +
+                       "1. على الآيفون: الإعدادات > نقطة اتصال شخصية > شغّلها، وعلّم على «السماح للآخرين بالانضمام»." + Environment.NewLine +
+                       "2. وصّل الكابل، ولو ظهرت «Trust This Computer» اضغط Trust." + Environment.NewLine +
+                       "3. لو لسه مش ظاهر: سطّب درايفر Apple (iTunes أو تطبيق «Apple Devices» من Microsoft Store)، وبعدها اضغط ابدأ تاني.";
+            }
 
             if (string.IsNullOrEmpty(d.UplinkName))
                 return "شفت كارت الآيفون (" + nic + ") بس مش لاقي اتصال نت أشاركه.";
@@ -795,12 +861,13 @@ namespace UsbNetShare
                 if (publicConn == null || privateConn == null)
                     return "مكوّن مشاركة الاتصال مش لاقي الكروت المطلوبة. جرّب تشغّل البرنامج تاني كمسؤول.";
                 Ics.Share(publicConn, privateConn);
+                _sharedNic = nic;
                 return "شغّال: النت بقى على الآيفون عن طريق الكابل (" + nic + ").";
             }
             catch (Exception ex)
             {
                 Log.Write("ICS share: " + ex);
-                return "التحويل نجح بس مشاركة الاتصال فشلت: " + ex.Message;
+                return "كارت الآيفون موجود بس مشاركة الاتصال فشلت: " + ex.Message;
             }
         }
 
@@ -830,7 +897,7 @@ namespace UsbNetShare
             try
             {
                 Ics.UnshareAll();
-                return "شيلت مشاركة الاتصال.";
+                return _sharedNic.Length > 0 ? "شيلت مشاركة الاتصال عن " + _sharedNic + "." : "شيلت مشاركة الاتصال.";
             }
             catch (Exception ex)
             {
@@ -838,6 +905,36 @@ namespace UsbNetShare
             }
         }
     }
-}
 
+    internal static class AutoShare
+    {
+        public static async Task<string> StartAsync(Diag d, IProgress<string> p)
+        {
+            if (d.HasIphoneNic)
+            {
+                if (p != null) p.Report("لقيت آيفون — بشارك عليه...");
+                return await IphoneShare.StartAsync(d, p);
+            }
+
+            string dev = "";
+            try { dev = AndroidShare.Devices(); } catch { }
+            if (dev.IndexOf("\tdevice", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (p != null) p.Report("لقيت موبايل أندرويد — بشغّل المشاركة...");
+                return await AndroidShare.StartAsync(p);
+            }
+            if (dev.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "الموبايل موصول بس محتاج توافق على رسالة «Allow USB debugging» اللي على شاشته، وبعدها اضغط «ابدأ المشاركة» تاني.";
+
+            if (!d.AdbPresent)
+            {
+                if (p != null) p.Report("بنزّل أدوات أندرويد (أول مرة بس)...");
+                string r = await AndroidShare.StartAsync(p);
+                return r;
+            }
+
+            return "مفيش موبايل متعرّف عليه. اتأكد إن الكابل موصول، وإن «تصحيح USB» مفعّل (أندرويد) أو «نقطة الاتصال الشخصية» شغالة (آيفون)، وبعدها اضغط «ابدأ المشاركة» تاني.";
+        }
+    }
+}
 }
