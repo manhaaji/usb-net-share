@@ -14,6 +14,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Threading;
 using System;
@@ -27,7 +28,7 @@ namespace UsbNetShare
 {
     internal static class Proc
     {
-        public static string Run(string exe, string args, int timeoutMs = 60000, string cwd = null)
+        public static string Run(string exe, string args, int timeoutMs = 60000, string cwd = null, IDictionary<string, string> env = null)
         {
             try
             {
@@ -41,6 +42,7 @@ namespace UsbNetShare
                     StandardErrorEncoding = Encoding.UTF8
                 };
                 if (!string.IsNullOrEmpty(cwd)) psi.WorkingDirectory = cwd;
+                if (env != null) { foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value; }
 
                 using (var p = Process.Start(psi))
                 {
@@ -68,7 +70,7 @@ namespace UsbNetShare
             }
         }
 
-        public static Process Start(string exe, string args, string cwd = null)
+        public static Process Start(string exe, string args, string cwd = null, IDictionary<string, string> env = null)
         {
             var psi = new ProcessStartInfo(exe, args)
             {
@@ -78,6 +80,7 @@ namespace UsbNetShare
                 RedirectStandardError = true
             };
             if (!string.IsNullOrEmpty(cwd)) psi.WorkingDirectory = cwd;
+            if (env != null) { foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value; }
             return Process.Start(psi);
         }
 
@@ -610,6 +613,18 @@ namespace UsbNetShare
         /// gnirehtet usage: "gnirehtet run [serial] [-d ...] [-p ...] [-r ...]".
         /// At most one positional argument, and only when more than one device is attached.
         /// </summary>
+        /// <summary>
+        /// gnirehtet reads the adb it should use from the ADB environment variable, and the APK from
+        /// GNIREHTET_APK. Pointing both at our bundled copies keeps it off PATH entirely.
+        /// </summary>
+        private static Dictionary<string, string> RelayEnv()
+        {
+            var env = new Dictionary<string, string>();
+            env["ADB"] = AdbPath;
+            env["GNIREHTET_APK"] = Path.Combine(Path.GetDirectoryName(GnirehtetPath), "gnirehtet.apk");
+            return env;
+        }
+
         public static string BuildRunArgs(int deviceCount, string serial)
         {
             if (deviceCount <= 1) return "run";
@@ -677,7 +692,7 @@ namespace UsbNetShare
             string runArgs = BuildRunArgs(ready.Count, _serial);
             Log.Write("gnirehtet " + runArgs);
             if (p != null) p.Report("بشغّل الـ relay...");
-            _relay = Proc.Start(GnirehtetPath, runArgs, Path.GetDirectoryName(GnirehtetPath));
+            _relay = Proc.Start(GnirehtetPath, runArgs, Path.GetDirectoryName(GnirehtetPath), RelayEnv());
             if (_relay != null)
             {
                 _relay.OutputDataReceived += (o, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
@@ -713,6 +728,17 @@ namespace UsbNetShare
 
         public static void Stop()
         {
+            // "gnirehtet stop <serial>" asks the phone to drop the VPN the clean way, before we kill the relay.
+            try
+            {
+                if (File.Exists(GnirehtetPath) && !string.IsNullOrEmpty(_serial))
+                {
+                    string stopArgs = "stop " + _serial;
+                    string stopOut = Proc.Run(GnirehtetPath, stopArgs, 20000, Path.GetDirectoryName(GnirehtetPath), RelayEnv());
+                    Log.Write("gnirehtet " + stopArgs + ": " + stopOut);
+                }
+            }
+            catch (Exception ex) { Log.Write("gnirehtet stop: " + ex.Message); }
             StopRelay();
             try
             {
@@ -743,22 +769,239 @@ namespace UsbNetShare
 {
     internal static class Hotspot
     {
-        private static NetworkOperatorTetheringManager _mgr;
+        // Windows Mobile Hotspot through the WinRT tethering manager.
+        // The calls run inside powershell.exe, not in our own process: the script is pure ASCII, it is
+        // sent with -EncodedCommand (base64 UTF-16LE), it reads its inputs from environment variables,
+        // and it prints exactly one JSON line with a short code. That keeps the whole path free of
+        // encoding, quoting and elevation surprises, and it is the same shape the build that runs on
+        // Mazen's machine uses.
+        private const string Script = @"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Emit($o) { $o | ConvertTo-Json -Compress; exit 0 }
+function Fail([string]$code) { Emit @{ ok = $false; code = $code; state = $null; clients = $null; cap = $null; profile = $null; ssid = $null } }
+try {
+  $action = [string]$env:USBSHARE_ACTION
+  if (@('status','start','stop') -notcontains $action) { Fail 'internal' }
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+  $null = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime]
+  $methods = [System.WindowsRuntimeSystemExtensions].GetMethods()
+  $opAsTask = $methods | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+  $actAsTask = $methods | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
+  function Wait-Op($op, [Type]$type) {
+    $t = $opAsTask.MakeGenericMethod($type).Invoke($null, @($op))
+    if (-not $t.Wait(25000)) { throw 'timeout' }
+    return $t.Result
+  }
+  function Wait-Act($act) {
+    $t = $actAsTask.Invoke($null, @($act))
+    if (-not $t.Wait(25000)) { throw 'timeout' }
+  }
+  $profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+  if ($null -eq $profile) {
+    if ($action -eq 'stop') { Emit @{ ok = $true; code = $null; state = 'Off'; clients = 0; cap = $null; profile = $null; ssid = $null } }
+    Emit @{ ok = $true; code = 'no_internet'; state = 'Off'; clients = $null; cap = $null; profile = $null; ssid = $null }
+  }
+  $pname = $profile.ProfileName
+  $hasInternet = $profile.GetNetworkConnectivityLevel().ToString() -eq 'InternetAccess'
+  $cap = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::GetTetheringCapabilityFromConnectionProfile($profile).ToString()
+  $capCode = $null
+  if ($cap -eq 'Enabled') { $capCode = $null }
+  elseif ($cap -like '*Hardware*') { $capCode = 'hardware_off' }
+  elseif ($cap -like '*GroupPolicy*') { $capCode = 'policy' }
+  elseif ($cap -like '*Operator*') { $capCode = 'policy' }
+  elseif ($cap -like '*Sku*') { $capCode = 'nosku' }
+  else { $capCode = 'unsupported' }
+  $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile)
+  if ($null -eq $mgr) { $capCode = 'unsupported' }
+  $state = 'Unknown'
+  $clients = $null
+  $curSsid = $null
+  if ($null -ne $mgr) {
+    $state = $mgr.TetheringOperationalState.ToString()
+    $clients = $mgr.ClientCount
+    try { $curSsid = $mgr.GetCurrentAccessPointConfiguration().Ssid } catch { $curSsid = $null }
+  }
+  if ($action -eq 'status') {
+    $code = $capCode
+    if (-not $code -and -not $hasInternet) { $code = 'no_internet' }
+    Emit @{ ok = $true; code = $code; state = $state; clients = $clients; cap = $cap; profile = $pname; ssid = $curSsid }
+  }
+  if ($action -eq 'start') {
+    if (-not $hasInternet) { Fail 'no_internet' }
+    if ($capCode) { Fail $capCode }
+    if ($state -ne 'On') {
+      $cfg = $mgr.GetCurrentAccessPointConfiguration()
+      $wantSsid = [string]$env:USBSHARE_SSID
+      $wantPass = [string]$env:USBSHARE_PASS
+      if ($wantSsid.Length -gt 0) { $cfg.Ssid = $wantSsid }
+      if ($wantPass.Length -ge 8) { $cfg.Passphrase = $wantPass }
+      Wait-Act ($mgr.ConfigureAccessPointAsync($cfg))
+      $res = Wait-Op ($mgr.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
+      if ($res.Status.ToString() -ne 'Success') { Emit @{ ok = $false; code = 'start_failed'; state = $res.Status.ToString(); clients = $null; cap = $cap; profile = $pname; ssid = $null } }
+    }
+    $nowSsid = $null
+    try { $nowSsid = $mgr.GetCurrentAccessPointConfiguration().Ssid } catch { $nowSsid = $null }
+    Emit @{ ok = $true; code = $null; state = 'On'; clients = $mgr.ClientCount; cap = $cap; profile = $pname; ssid = $nowSsid }
+  }
+  if ($state -ne 'Off') {
+    $res = Wait-Op ($mgr.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
+    if ($res.Status.ToString() -ne 'Success') { Fail 'stop_failed' }
+  }
+  Emit @{ ok = $true; code = $null; state = 'Off'; clients = 0; cap = $cap; profile = $pname; ssid = $null }
+} catch {
+  Fail 'internal'
+}";
 
-        private static string Explain(TetheringCapability cap)
+        public sealed class Result
         {
-            switch (cap)
+            public bool Ok;
+            public string Code;
+            public string State;
+            public string Cap;
+            public string Profile;
+            public string Ssid;
+            public int Clients = -1;
+            public string Raw = "";
+        }
+
+        private static string Encoded()
+        {
+            return Convert.ToBase64String(Encoding.Unicode.GetBytes(Script));
+        }
+
+        private static string GetStr(JsonElement e, string name)
+        {
+            JsonElement v;
+            if (!e.TryGetProperty(name, out v)) return null;
+            if (v.ValueKind == JsonValueKind.String) return v.GetString();
+            if (v.ValueKind == JsonValueKind.Number) return v.ToString();
+            if (v.ValueKind == JsonValueKind.True) return "true";
+            if (v.ValueKind == JsonValueKind.False) return "false";
+            return null;
+        }
+
+        private static bool GetBool(JsonElement e, string name)
+        {
+            JsonElement v;
+            if (!e.TryGetProperty(name, out v)) return false;
+            return v.ValueKind == JsonValueKind.True;
+        }
+
+        /// <summary>Runs one hotspot action. Never throws; the raw output is kept for the log.</summary>
+        public static Result Call(string action, string ssid, string pass, int timeoutMs)
+        {
+            var env = new Dictionary<string, string>();
+            env["USBSHARE_ACTION"] = string.IsNullOrEmpty(action) ? "status" : action;
+            env["USBSHARE_SSID"] = ssid ?? "";
+            env["USBSHARE_PASS"] = pass ?? "";
+
+            string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + Encoded();
+            string raw = Proc.Run("powershell.exe", args, timeoutMs, null, env);
+            var r = new Result { Raw = raw };
+
+            if (raw.StartsWith("[فشل تشغيل", StringComparison.Ordinal))
             {
-                case TetheringCapability.Enabled: return " — الجهاز بيسمح بالهوت سبوت.";
-                case TetheringCapability.DisabledByGroupPolicy: return " — ممنوع بسياسة مجموعة (Group Policy) من اللي بيدير الجهاز. البرنامج مش بيغيّر السياسة.";
-                case TetheringCapability.DisabledByHardwareLimitation: return " — كارت الواي فاي نفسه مش بيدعم الهوت سبوت. مفيش سوفتوير يحل ده.";
-                case TetheringCapability.DisabledByOperator: return " — مشغّل الشبكة رافض الهوت سبوت.";
-                case TetheringCapability.DisabledBySku: return " — نسخة ويندوز دي مش فيها ميزة الهوت سبوت.";
-                case TetheringCapability.DisabledByRequiredAppNotInstalled: return " — محتاج تطبيق مشغّل الهوت سبوت مش متسطّب.";
-                case TetheringCapability.DisabledBySystemCapability: return " — ويندوز نفسه قافل الإمكانية (System capability).";
-                case TetheringCapability.DisabledDueToUnknownCause: return " — ويندوز قافلها من غير سبب مذكور.";
-                default: return " — حالة غير معروفة: " + cap;
+                r.Code = "powershell_missing";
+                return r;
             }
+            if (raw.IndexOf("[انتهت المهلة]", StringComparison.Ordinal) >= 0)
+            {
+                r.Code = "timeout";
+                return r;
+            }
+
+            string line = "";
+            foreach (string l in raw.Split('\n'))
+            {
+                string t = l.Trim();
+                if (t.StartsWith("{", StringComparison.Ordinal)) line = t;
+            }
+            if (line.Length == 0)
+            {
+                r.Code = "internal";
+                return r;
+            }
+            try
+            {
+                using (JsonDocument doc = JsonDocument.Parse(line))
+                {
+                    JsonElement e = doc.RootElement;
+                    r.Ok = GetBool(e, "ok");
+                    r.Code = GetStr(e, "code");
+                    r.State = GetStr(e, "state");
+                    r.Cap = GetStr(e, "cap");
+                    r.Profile = GetStr(e, "profile");
+                    r.Ssid = GetStr(e, "ssid");
+                    int n;
+                    if (int.TryParse(GetStr(e, "clients"), out n)) r.Clients = n;
+                }
+            }
+            catch
+            {
+                r.Ok = false;
+                r.Code = "internal";
+            }
+            if (string.IsNullOrEmpty(r.Code)) r.Code = null;
+            return r;
+        }
+
+        /// <summary>The one short Arabic line for a failed or finished call. The detail goes to the log.</summary>
+        public static string Line(Result r)
+        {
+            if (r == null) return "الهوت سبوت: مفيش رد من ويندوز.";
+            switch (r.Code)
+            {
+                case null: return "الهوت سبوت شغّال.";
+                case "no_internet": return "الكمبيوتر مش موصول بالنت، فمفيش حاجة تتشارك.";
+                case "hardware_off": return "كارت الواي فاي مقفول أو مفتاح الواي فاي مقفول. شغّله وجرّب تاني.";
+                case "policy": return "ويندوز قافل الهوت سبوت بسياسة من اللي بيدير الجهاز، والبرنامج مش بيغيّر السياسة.";
+                case "nosku": return "نسخة ويندوز دي مفيهاش ميزة الهوت سبوت.";
+                case "unsupported": return "كارت الواي فاي في الكمبيوتر ده مش بيدعم هوت سبوت ويندوز.";
+                case "start_failed": return "ويندوز رفض يشغّل الهوت سبوت (التفاصيل في السجل).";
+                case "stop_failed": return "الهوت سبوت مش راضي يقف (التفاصيل في السجل).";
+                case "powershell_missing": return "مش لاقي PowerShell على الجهاز، وهو اللي بيشغّل الهوت سبوت.";
+                case "timeout": return "ويندوز خد وقت طويل ومردّش. جرّب تاني.";
+                case "internal": return "حصل خطأ وأنا بشغّل الهوت سبوت (التفاصيل في السجل).";
+                default: return "الهوت سبوت رجّع حالة مش مفهومة (التفاصيل في السجل).";
+            }
+        }
+
+        public static Task<string> StartAsync(string ssid, string pass)
+        {
+            return Task.Run(() =>
+            {
+                Result r = Call("start", ssid, pass, 90000);
+                Log.Write("hotspot start: ok=" + r.Ok + " code=" + r.Code + " state=" + r.State
+                    + " cap=" + r.Cap + " profile=" + r.Profile + " ssid=" + r.Ssid);
+                if (r.Ok && r.Code == null)
+                {
+                    string name = string.IsNullOrEmpty(r.Ssid) ? ssid : r.Ssid;
+                    return "الهوت سبوت شغّال. الشبكة: " + name + " — الموبايل يدخل بكلمة السر اللي في الإعدادات.";
+                }
+                if (r.Raw.Length > 0) Log.Write("hotspot start raw: " + r.Raw);
+                return Line(r);
+            });
+        }
+
+        public static Task<string> StopAsync()
+        {
+            return Task.Run(() =>
+            {
+                Result r = Call("stop", "", "", 60000);
+                Log.Write("hotspot stop: ok=" + r.Ok + " code=" + r.Code + " state=" + r.State);
+                if (r.Raw.Length > 0) Log.Write("hotspot stop raw: " + r.Raw);
+                return r.Ok && r.Code == null ? "الهوت سبوت وقف." : Line(r);
+            });
+        }
+
+        /// <summary>One line of real state, for the selftest and the log.</summary>
+        public static string StatusSummary(Result r)
+        {
+            if (r == null) return "no answer";
+            return "ok=" + r.Ok + " code=" + (r.Code ?? "-") + " state=" + (r.State ?? "-")
+                + " cap=" + (r.Cap ?? "-") + " profile=" + (r.Profile ?? "-")
+                + " ssid=" + (r.Ssid ?? "-") + " clients=" + r.Clients;
         }
 
         private static string Line(string text, string label)
@@ -787,119 +1030,6 @@ namespace UsbNetShare
             if (!string.IsNullOrEmpty(wfd2)) parts.Add("Wi-Fi Direct: " + wfd2);
             if (parts.Count == 0) return "مش قادر أقرا دعم Wi-Fi Direct من الدرايفر.";
             return string.Join(" | ", parts.ToArray());
-        }
-
-        private static string ExplainStatus(TetheringOperationStatus st)
-        {
-            switch (st)
-            {
-                case TetheringOperationStatus.Success: return " — شغّال.";
-                case TetheringOperationStatus.WiFiDeviceOff: return " — كارت الواي فاي مقفول.";
-                case TetheringOperationStatus.MobileBroadbandDeviceOff: return " — جهاز الموبايل برودباند مقفول.";
-                case TetheringOperationStatus.EntitlementCheckFailure: return " — خط الشبكة رفض (Entitlement).";
-                case TetheringOperationStatus.EntitlementCheckTimeout: return " — التحقق من خط الشبكة خد وقت زيادة.";
-                case TetheringOperationStatus.OperationInProgress: return " — فيه عملية شغالة بالفعل.";
-                case TetheringOperationStatus.NetworkLimitedConnectivity: return " — الاتصال محدود.";
-                case TetheringOperationStatus.BluetoothDeviceOff: return " — البلوتوث مقفول.";
-                default: return " — ويندوز رجّع " + st + " من غير تفسير.";
-            }
-        }
-
-        public static async Task<string> StartAsync(string ssid, string pass)
-        {
-            var sb = new StringBuilder();
-            ConnectionProfile profile = NetworkInformation.GetInternetConnectionProfile();
-            if (profile == null) return "مفيش اتصال نت على الكمبيوتر أشاركه.";
-
-            sb.AppendLine("مصدر النت اللي هيتشارك: " + profile.ProfileName + (profile.NetworkAdapter != null ? " (نوع الكارت: " + profile.NetworkAdapter.IanaInterfaceType + ")" : ""));
-            if (profile.NetworkAdapter != null)
-            {
-                string up = profile.ProfileName;
-                sb.AppendLine("ملاحظة: الهوت سبوت بيتبني على كارت الواي فاي. لو النت نفسه جاي من نفس كارت الواي فاي، ويندوز غالباً بيرفض المشاركة — ساعتها وصّل الكمبيوتر بكابل نت وجرّب تاني.");
-            }
-
-            TetheringCapability cap;
-            try
-            {
-                cap = NetworkOperatorTetheringManager.GetTetheringCapabilityFromConnectionProfile(profile);
-                sb.AppendLine("إمكانية الهوت سبوت: " + cap + Explain(cap));
-            }
-            catch (Exception ex)
-            {
-                sb.AppendLine("مش قادر أقرا إمكانية الهوت سبوت: " + ex.Message);
-                return sb.ToString();
-            }
-
-            sb.AppendLine(WifiDirectLine());
-
-            if (cap != TetheringCapability.Enabled)
-            {
-                sb.Append("الخلاصة: الهوت سبوت مش هيفتح على الجهاز ده، والسبب مكتوب فوق. الشير بالكابل مش محتاج هوت سبوت.");
-                return sb.ToString();
-            }
-
-            try
-            {
-                _mgr = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
-                sb.AppendLine("حالة الهوت سبوت قبل التشغيل: " + _mgr.TetheringOperationalState);
-            }
-            catch (Exception ex)
-            {
-                sb.AppendLine("مش قادر أفتح مدير الهوت سبوت: " + ex.Message);
-                return sb.ToString();
-            }
-
-            if (!string.IsNullOrWhiteSpace(ssid) && !string.IsNullOrWhiteSpace(pass) && pass.Length >= 8)
-            {
-                try
-                {
-                    NetworkOperatorTetheringAccessPointConfiguration cfg = _mgr.GetCurrentAccessPointConfiguration();
-                    cfg.Ssid = ssid;
-                    cfg.Passphrase = pass;
-                    await _mgr.ConfigureAccessPointAsync(cfg);
-                }
-                catch (Exception ex)
-                {
-                    sb.AppendLine("(اسم الشبكة اتساب زي ما هو: " + ex.Message + ")");
-                }
-            }
-
-            TetheringOperationStatus st;
-            try
-            {
-                NetworkOperatorTetheringOperationResult res = await _mgr.StartTetheringAsync();
-                st = res.Status;
-            }
-            catch (Exception ex)
-            {
-                sb.AppendLine("ويندوز رمى استثناء وقت التشغيل: " + ex.Message);
-                return sb.ToString();
-            }
-
-            sb.AppendLine("نتيجة أمر التشغيل: " + st + ExplainStatus(st));
-            sb.AppendLine("حالة الهوت سبوت بعد التشغيل: " + _mgr.TetheringOperationalState);
-
-            if (st == TetheringOperationStatus.Success)
-            {
-                string name = "";
-                try { name = _mgr.GetCurrentAccessPointConfiguration().Ssid; } catch { }
-                if (!string.IsNullOrEmpty(name)) sb.AppendLine("اسم الشبكة: " + name);
-            }
-            return sb.ToString();
-        }
-
-        public static async Task<string> StopAsync()
-        {
-            try
-            {
-                if (_mgr == null) return "الهوت سبوت مش شغّال من البرنامج.";
-                NetworkOperatorTetheringOperationResult res = await _mgr.StopTetheringAsync();
-                return res.Status == TetheringOperationStatus.Success ? "الهوت سبوت وقف." : "محاولة الإيقاف رجّعت: " + res.Status;
-            }
-            catch (Exception ex)
-            {
-                return "مش قادر أوقف الهوت سبوت: " + ex.Message;
-            }
         }
     }
 }
