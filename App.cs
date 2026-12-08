@@ -85,6 +85,10 @@ namespace UsbNetShare
                 sb.AppendLine(Diagnostics.Summary(d));
                 sb.AppendLine();
                 sb.AppendLine(Diagnostics.Report(d));
+                sb.AppendLine("gnirehtet args, 1 device : gnirehtet " + AndroidShare.BuildRunArgs(1, "SERIAL123"));
+                sb.AppendLine("gnirehtet args, 2 devices: gnirehtet " + AndroidShare.BuildRunArgs(2, "SERIAL123"));
+                sb.AppendLine("usage check (must be 'run' or 'run <serial>'): "
+                    + (AndroidShare.BuildRunArgs(1, "X") == "run" && AndroidShare.BuildRunArgs(2, "X") == "run X" ? "OK" : "FAIL"));
                 sb.AppendLine("RESULT: OK");
                 code = 0;
             }
@@ -164,7 +168,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.0.5"; }
+            get { return "1.0.6"; }
         }
     }
 }
