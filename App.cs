@@ -188,7 +188,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.2.0"; }
+            get { return "1.3.0"; }
         }
     }
 }
@@ -211,6 +211,7 @@ namespace UsbNetShare
         private readonly Label _headline = new Label();
         private readonly Button _btnGo = new Button();
         private readonly Button _btnProbe = new Button();
+        private readonly Button _btnSwitch = new Button();
         private readonly Button _btnRestore = new Button();
         private readonly Button _btnStop = new Button();
         private readonly Button _btnGuideA = new Button();
@@ -274,15 +275,17 @@ namespace UsbNetShare
             // action card
             var actionCard = new Card { Dock = DockStyle.Top, Height = 126, Padding = new Padding(22, 16, 22, 16) };
             var actions = new Panel { Dock = DockStyle.Fill };
-            Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 220, 64);
-            Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 150, 64);
-            Style(_btnProbe, "افحص الآيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 10f, 140, 64);
-            Style(_btnRestore, "رجّع إعدادات الآيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 10f, 190, 64);
+            Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 200, 64);
+            Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 130, 64);
+            Style(_btnSwitch, "شغّل النت على الآيفون", Gold, Navy, 10f, 210, 64);
+            Style(_btnProbe, "افحص الآيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 10f, 130, 64);
+            Style(_btnRestore, "رجّع إعدادات الآيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 10f, 180, 64);
             actions.Controls.Add(_btnGo);
             actions.Controls.Add(_btnStop);
+            actions.Controls.Add(_btnSwitch);
             actions.Controls.Add(_btnProbe);
             actions.Controls.Add(_btnRestore);
-            _btnGoRef = _btnGo; _btnStopRef = _btnStop; _btnProbeRef = _btnProbe; _btnRestoreRef = _btnRestore;
+            _btnGoRef = _btnGo; _btnStopRef = _btnStop; _btnSwitchRef = _btnSwitch; _btnProbeRef = _btnProbe; _btnRestoreRef = _btnRestore;
             actions.Resize += (s2, e2) => LayoutActions(actions);
             actions.HandleCreated += (s2, e2) => LayoutActions(actions);
             actionCard.Controls.Add(actions);
@@ -335,6 +338,7 @@ namespace UsbNetShare
 
             _btnGo.Click += async (s, e) => await GoAsync();
             _btnStop.Click += async (s, e) => await StopAllAsync();
+            _btnSwitch.Click += async (s, e) => await SwitchAsync();
             _btnProbe.Click += async (s, e) => await ProbeAsync();
             _btnRestore.Click += async (s, e) => await RestoreAsync();
             _btnGuideA.Click += (s, e) => ShowGuide("خطوات أندرويد", Guides.Android);
@@ -355,7 +359,7 @@ namespace UsbNetShare
         {
             int right = host.ClientSize.Width;
             int top = Math.Max(0, (host.ClientSize.Height - 64) / 2);
-            Button[] order = new Button[] { _btnGoRef, _btnStopRef, _btnProbeRef, _btnRestoreRef };
+            Button[] order = new Button[] { _btnGoRef, _btnStopRef, _btnSwitchRef, _btnProbeRef, _btnRestoreRef };
             foreach (Button b in order)
             {
                 if (b == null) continue;
@@ -367,6 +371,7 @@ namespace UsbNetShare
         }
 
         private static Button _btnGoRef;
+        private static Button _btnSwitchRef;
         private static Button _btnProbeRef;
         private static Button _btnRestoreRef;
         private static Button _btnStopRef;
@@ -391,6 +396,7 @@ namespace UsbNetShare
             _bar.Visible = busy;
             _btnGo.Enabled = !busy;
             _btnStop.Enabled = true;
+            _btnSwitch.Enabled = !busy;
             _btnProbe.Enabled = !busy;
             _btnRestore.Enabled = !busy;
             _btnGuideA.Enabled = !busy;
@@ -469,6 +475,22 @@ namespace UsbNetShare
                 Append(await AutoShare.StartAsync(d, Progress()));
             }
             catch (Exception ex) { Log.Write("go: " + ex); Append("المشاركة: " + ex.Message); }
+            finally { SetBusy(false, ""); }
+        }
+
+        private async Task SwitchAsync()
+        {
+            if (_busy) return;
+            DialogResult r = MessageBox.Show(
+                "هيطلب من الآيفون إنه يحوّل الكابل لوضع الشبكة، وبعدها يشارك نت الكمبيوتر عليه.\nلو حصلت مشكلة، زرار «رجّع إعدادات الآيفون» بيرجّع كل حاجة. تحب أكمل؟",
+                "تشغيل النت على الآيفون",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+            if (r != DialogResult.Yes) return;
+            SetBusy(true, "بشغّل النت على الآيفون...");
+            try { Append(await IphoneDriver.SwitchAsync(Progress())); }
+            catch (Exception ex) { Log.Write("switch: " + ex); Append("التبديل: " + ex.Message); }
             finally { SetBusy(false, ""); }
         }
 
