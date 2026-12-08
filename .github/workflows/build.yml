@@ -47,18 +47,34 @@ jobs:
           "size=" + $b.Length
           if ($b.Length -lt 20000000) { throw "exe looks too small for a self-contained bundle" }
 
+      - name: Capture a real window screenshot
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "out/UsbNetShare.exe" -ArgumentList "--screenshot","shot.png" -PassThru -Wait
+          "screenshot exit: " + $p.ExitCode
+          if (-not (Test-Path shot.png)) { throw "no screenshot produced" }
+          "screenshot bytes: " + (Get-Item shot.png).Length
+
+      - name: Smoke test the exe (headless selftest)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "out/UsbNetShare.exe" -ArgumentList "--selftest","--out","selftest.txt" -PassThru -Wait
+          "exit code: " + $p.ExitCode
+          if (Test-Path selftest.txt) { Get-Content selftest.txt -Encoding UTF8 | Select-Object -First 30 }
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
       - name: Attach to release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.2 *> $null
+          gh release view v1.0.3 *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create v1.0.2 --title "USB Net Share 1.0.2" --notes-file RELEASE-1.0.2.md
+            gh release create v1.0.3 --title "USB Net Share 1.0.3" --notes-file RELEASE-1.0.3.md
           }
-          $names = gh release view v1.0.2 --json assets -q '.assets[].name'
+          $names = gh release view v1.0.3 --json assets -q '.assets[].name'
           if ($names -contains "UsbNetShare.exe") {
             "asset already published - keeping it so the published hash stays stable"
           } else {
-            gh release upload v1.0.2 out/UsbNetShare.exe
+            gh release upload v1.0.3 out/UsbNetShare.exe shot.png
           }
