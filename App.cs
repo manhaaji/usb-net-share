@@ -20,10 +20,12 @@ namespace UsbNetShare
         {
             bool selftest = false;
             string outFile = null;
+            string shot = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--selftest") selftest = true;
                 if (args[i] == "--out" && i + 1 < args.Length) outFile = args[i + 1];
+                if (args[i] == "--screenshot" && i + 1 < args.Length) shot = args[i + 1];
             }
 
             if (selftest) return SelfTest(outFile);
@@ -31,8 +33,44 @@ namespace UsbNetShare
             ApplicationConfiguration.Initialize();
             Application.ThreadException += (s, e) => Log.Fatal(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Fatal(e.ExceptionObject as Exception);
+
+            if (!string.IsNullOrEmpty(shot)) return Screenshot(shot);
+
             Application.Run(new MainForm());
             return 0;
+        }
+
+        private static int Screenshot(string path)
+        {
+            try
+            {
+                var f = new MainForm();
+                f.Shown += async (s, e) =>
+                {
+                    await Task.Delay(4500);
+                    try
+                    {
+                        Rectangle r = f.Bounds;
+                        using (var bmp = new Bitmap(r.Width, r.Height))
+                        {
+                            using (Graphics g = Graphics.FromImage(bmp))
+                            {
+                                g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+                            }
+                            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                    }
+                    catch (Exception ex) { Log.Write("screenshot failed: " + ex.Message); }
+                    f.Close();
+                };
+                Application.Run(f);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("screenshot mode: " + ex);
+                return 3;
+            }
         }
 
         private static int SelfTest(string outFile)
@@ -136,8 +174,17 @@ namespace UsbNetShare
 {
     internal class MainForm : Form
     {
+        // brand palette
+        private static readonly Color Navy = Color.FromArgb(0x0d, 0x23, 0x42);
+        private static readonly Color Gold = Color.FromArgb(0xc9, 0x96, 0x34);
+        private static readonly Color Crimson = Color.FromArgb(0x7f, 0x17, 0x34);
+        private static readonly Color Paper = Color.FromArgb(0xfc, 0xfa, 0xf5);
+        private static readonly Color Ink = Color.FromArgb(0x1b, 0x24, 0x33);
+        private static readonly Color Muted = Color.FromArgb(0x6b, 0x76, 0x86);
+
         private readonly Label _status = new Label();
         private readonly RichTextBox _report = new RichTextBox();
+        private readonly Label _headline = new Label();
         private readonly Button _btnGo = new Button();
         private readonly Button _btnStop = new Button();
         private readonly Button _btnHotspot = new Button();
@@ -146,108 +193,143 @@ namespace UsbNetShare
         private readonly Button _btnGuideI = new Button();
         private readonly ProgressBar _bar = new ProgressBar();
         private bool _busy;
-        private string _lastHotspot = "";
+        private string _lastBlock = "";
 
         public MainForm()
         {
             Text = "USB Net Share";
             RightToLeft = RightToLeft.Yes;
             Font = new Font("Segoe UI", 10f);
-            ClientSize = new Size(1000, 700);
-            MinimumSize = new Size(860, 560);
+            ClientSize = new Size(1020, 720);
+            MinimumSize = new Size(900, 600);
             StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Navy;
+            Padding = new Padding(26, 22, 26, 18);
             try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath); } catch { }
-            BackColor = Color.FromArgb(248, 249, 251);
-            Padding = new Padding(16);
 
+            var header = new Panel { Dock = DockStyle.Top, Height = 74 };
             var title = new Label
             {
                 Text = "USB Net Share",
-                Font = new Font("Segoe UI", 18f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 21f, FontStyle.Bold),
+                ForeColor = Paper,
                 Dock = DockStyle.Top,
-                Height = 44,
-                ForeColor = Color.FromArgb(20, 30, 48)
+                Height = 42,
+                TextAlign = ContentAlignment.MiddleRight
             };
+            var rule = new Panel { Dock = DockStyle.Top, Height = 3, Width = 64, BackColor = Gold };
             var sub = new Label
             {
-                Text = "نت الكمبيوتر على الموبايل عن طريق الكابل — البرنامج بيعرف الموبايل لوحده",
+                Text = "نت الكمبيوتر على الموبايل عن طريق الكابل",
+                Font = new Font("Segoe UI", 10.5f),
+                ForeColor = Color.FromArgb(0x9f, 0xae, 0xc4),
+                Dock = DockStyle.Top,
+                Height = 24,
+                TextAlign = ContentAlignment.MiddleRight
+            };
+            header.Controls.Add(sub);
+            header.Controls.Add(rule);
+            header.Controls.Add(title);
+
+            // status card
+            var statusCard = new Card { Dock = DockStyle.Top, Height = 104, Padding = new Padding(22, 16, 22, 14), Margin = new Padding(0, 0, 0, 16) };
+            _headline.Text = "بفحص الجهاز...";
+            _headline.Font = new Font("Segoe UI", 13f, FontStyle.Bold);
+            _headline.ForeColor = Ink;
+            _headline.Dock = DockStyle.Top;
+            _headline.Height = 30;
+            _headline.TextAlign = ContentAlignment.MiddleRight;
+            _status.Text = "بفحص الجهاز...";
+            _status.Font = new Font("Segoe UI", 10f);
+            _status.ForeColor = Muted;
+            _status.Dock = DockStyle.Fill;
+            _status.TextAlign = ContentAlignment.TopRight;
+            statusCard.Controls.Add(_status);
+            statusCard.Controls.Add(_headline);
+
+            // action card
+            var actionCard = new Card { Dock = DockStyle.Top, Height = 128, Padding = new Padding(22, 18, 22, 18) };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+            Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 210, 62);
+            Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 150, 62);
+            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 150, 62);
+            Style(_btnScan, "فحص تاني", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 130, 62);
+            actions.Controls.Add(_btnGo);
+            actions.Controls.Add(_btnStop);
+            actions.Controls.Add(_btnHotspot);
+            actions.Controls.Add(_btnScan);
+            actionCard.Controls.Add(actions);
+
+            // report card
+            var reportCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(20, 18, 20, 18) };
+            var reportHead = new Label
+            {
+                Text = "تقرير الفحص",
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = Muted,
                 Dock = DockStyle.Top,
                 Height = 26,
-                ForeColor = Color.FromArgb(90, 100, 120)
+                TextAlign = ContentAlignment.MiddleRight
             };
-
-            var side = new Panel { Dock = DockStyle.Right, Width = 250, Padding = new Padding(10, 6, 0, 0) };
-
-            Style(_btnGo, "ابدأ المشاركة", Color.FromArgb(16, 137, 62), 15f);
-            Style(_btnStop, "إيقاف الكل", Color.FromArgb(176, 42, 42), 10.5f);
-            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(0, 120, 212), 10.5f);
-            Style(_btnScan, "فحص تاني", Color.FromArgb(84, 94, 112), 10.5f);
-            Style(_btnGuideA, "خطوات أندرويد", Color.FromArgb(120, 128, 142), 10f);
-            Style(_btnGuideI, "خطوات آيفون", Color.FromArgb(120, 128, 142), 10f);
-
-            int y = 4;
-            _btnGo.Left = 10; _btnGo.Top = y; _btnGo.Width = 220; _btnGo.Height = 58;
-            side.Controls.Add(_btnGo);
-            y += 70;
-            Button[] rest = new Button[] { _btnStop, _btnHotspot, _btnScan, _btnGuideA, _btnGuideI };
-            foreach (Button b in rest)
-            {
-                b.Left = 10;
-                b.Top = y;
-                b.Width = 220;
-                b.Height = 42;
-                side.Controls.Add(b);
-                y += 50;
-            }
-
             _report.Dock = DockStyle.Fill;
             _report.ReadOnly = true;
-            _report.BorderStyle = BorderStyle.FixedSingle;
-            _report.BackColor = Color.White;
-            _report.Font = new Font("Segoe UI", 10f);
+            _report.BorderStyle = BorderStyle.None;
+            _report.BackColor = Paper;
+            _report.ForeColor = Ink;
+            _report.Font = new Font("Segoe UI", 10.5f);
             _report.RightToLeft = RightToLeft.Yes;
             _report.WordWrap = true;
-            _report.Text = "بفحص الجهاز..." + Environment.NewLine;
+            _report.Text = "بفحص الجهاز...";
+            reportCard.Controls.Add(_report);
+            reportCard.Controls.Add(reportHead);
 
-            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 8, 12, 8) };
-            host.Controls.Add(_report);
-
-            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 34 };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = 46, Padding = new Padding(0, 10, 0, 0) };
             _bar.Dock = DockStyle.Left;
-            _bar.Width = 160;
+            _bar.Width = 140;
             _bar.Style = ProgressBarStyle.Marquee;
             _bar.Visible = false;
-            _status.Dock = DockStyle.Fill;
-            _status.TextAlign = ContentAlignment.MiddleRight;
-            _status.ForeColor = Color.FromArgb(70, 80, 96);
-            _status.Text = "بفحص الجهاز...";
-            bottom.Controls.Add(_status);
-            bottom.Controls.Add(_bar);
+            var guides = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Width = 300 };
+            Style(_btnGuideA, "خطوات أندرويد", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 9.5f, 140, 32);
+            Style(_btnGuideI, "خطوات آيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 9.5f, 140, 32);
+            guides.Controls.Add(_btnGuideA);
+            guides.Controls.Add(_btnGuideI);
+            footer.Controls.Add(_bar);
+            footer.Controls.Add(guides);
 
-            Controls.Add(host);
-            Controls.Add(side);
-            Controls.Add(bottom);
-            Controls.Add(sub);
-            Controls.Add(title);
+            Controls.Add(reportCard);
+            Controls.Add(Spacer(14));
+            Controls.Add(actionCard);
+            Controls.Add(Spacer(14));
+            Controls.Add(statusCard);
+            Controls.Add(header);
+            Controls.Add(footer);
 
             _btnGo.Click += async (s, e) => await GoAsync();
             _btnStop.Click += async (s, e) => await StopAllAsync();
             _btnHotspot.Click += async (s, e) => await HotspotAsync();
-            _btnScan.Click += async (s, e) => await ScanAsync(true);
+            _btnScan.Click += async (s, e) => await ScanAsync();
             _btnGuideA.Click += (s, e) => ShowGuide("خطوات أندرويد", Guides.Android);
             _btnGuideI.Click += (s, e) => ShowGuide("خطوات آيفون", Guides.Iphone);
-            Shown += async (s, e) => await ScanAsync(false);
+            Shown += async (s, e) => await ScanAsync();
         }
 
-        private static void Style(Button b, string text, Color back, float size)
+        private static Panel Spacer(int h)
+        {
+            return new Panel { Dock = DockStyle.Top, Height = h, BackColor = Navy };
+        }
+
+        private static void Style(Button b, string text, Color back, Color fore, float size, int width, int height)
         {
             b.Text = text;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
             b.BackColor = back;
-            b.ForeColor = Color.White;
+            b.ForeColor = fore;
             b.Font = new Font("Segoe UI", size, FontStyle.Bold);
             b.Cursor = Cursors.Hand;
+            b.Width = width;
+            b.Height = height;
+            b.Margin = new Padding(0, 0, 12, 0);
         }
 
         private void SetBusy(bool busy, string what)
@@ -260,10 +342,8 @@ namespace UsbNetShare
             _btnScan.Enabled = !busy;
             _btnGuideA.Enabled = !busy;
             _btnGuideI.Enabled = !busy;
-            _status.Text = busy ? what : "جاهز.";
+            if (busy) { _status.Text = what; }
         }
-
-        private string _lastBlock = "";
 
         private void Append(string text)
         {
@@ -284,20 +364,30 @@ namespace UsbNetShare
             return new Progress<string>(m => { _status.Text = m; });
         }
 
-        private async Task ScanAsync(bool append)
+        private async Task ScanAsync()
         {
             if (_busy) return;
             SetBusy(true, "بفحص الجهاز...");
             try
             {
                 Diag d = await Task.Run(() => Diagnostics.Collect());
-                string text = Diagnostics.Summary(d) + Environment.NewLine + Diagnostics.Report(d);
-                if (InvokeRequired) { BeginInvoke(new Action(() => { _report.Text = text; })); }
-                else _report.Text = text;
+                string summary = Diagnostics.Summary(d);
+                string full = summary + Environment.NewLine + Diagnostics.Report(d);
+                _headline.Text = Headline(d);
+                _status.Text = summary.Split('\n')[0].Trim();
+                if (InvokeRequired) { BeginInvoke(new Action(() => { _report.Text = full; })); }
+                else _report.Text = full;
                 Log.Write("scan: adapters=" + d.Adapters.Count + " uplink=" + d.UplinkName + " wifi=" + d.WifiName);
             }
             catch (Exception ex) { Append("الفحص فشل: " + ex.Message); }
             finally { SetBusy(false, ""); }
+        }
+
+        private static string Headline(Diag d)
+        {
+            if (!d.IsAdmin) return "البرنامج محتاج صلاحية مدير.";
+            if (d.HasIphoneNic) return "آيفون جاهز — اضغط ابدأ المشاركة.";
+            return "وصّل الموبايل بالكابل واضغط ابدأ المشاركة.";
         }
 
         private async Task GoAsync()
@@ -320,16 +410,7 @@ namespace UsbNetShare
             try
             {
                 Settings st = Settings.Load();
-                string text = await Hotspot.StartAsync(st.Ssid, st.Password);
-                if (text == _lastHotspot)
-                {
-                    _status.Text = "نفس نتيجة المحاولة اللي قبلها — مفيش تغيير.";
-                }
-                else
-                {
-                    _lastHotspot = text;
-                    Append(text);
-                }
+                Append(await Hotspot.StartAsync(st.Ssid, st.Password));
             }
             catch (Exception ex) { Log.Write("hotspot: " + ex); Append("الهوت سبوت: " + ex.Message); }
             finally { SetBusy(false, ""); }
@@ -357,11 +438,14 @@ namespace UsbNetShare
             {
                 Text = title,
                 RightToLeft = RightToLeft.Yes,
-                ClientSize = new Size(720, 620),
+                ClientSize = new Size(740, 640),
                 StartPosition = FormStartPosition.CenterParent,
                 MinimizeBox = false,
+                BackColor = Navy,
+                Padding = new Padding(18),
                 Font = new Font("Segoe UI", 10f)
             };
+            var card = new Card { Dock = DockStyle.Fill, Padding = new Padding(18) };
             var tb = new RichTextBox
             {
                 Dock = DockStyle.Fill,
@@ -370,13 +454,51 @@ namespace UsbNetShare
                 RightToLeft = RightToLeft.Yes,
                 Font = new Font("Segoe UI", 10.5f),
                 Text = body,
-                BackColor = Color.White
+                BackColor = Paper,
+                ForeColor = Ink
             };
-            var close = new Button { Text = "تمام", Dock = DockStyle.Bottom, Height = 40, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0, 120, 212), ForeColor = Color.White, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+            card.Controls.Add(tb);
+            var close = new Button { Text = "تمام", Dock = DockStyle.Bottom, Height = 44, FlatStyle = FlatStyle.Flat, BackColor = Gold, ForeColor = Navy, Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
+            close.FlatAppearance.BorderSize = 0;
             close.Click += (s, e) => f.Close();
-            f.Controls.Add(tb);
+            f.Controls.Add(card);
             f.Controls.Add(close);
             f.ShowDialog(this);
+        }
+    }
+
+    /// <summary>Paper-coloured card with a subtle rounded corner.</summary>
+    internal class Card : Panel
+    {
+        public Card()
+        {
+            DoubleBuffered = true;
+            BackColor = Color.FromArgb(0xfc, 0xfa, 0xf5);
+            Padding = new Padding(20);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var path = Round(ClientRectangle, 10))
+            using (var brush = new SolidBrush(BackColor))
+            {
+                e.Graphics.FillPath(brush, path);
+            }
+            base.OnPaint(e);
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath Round(Rectangle r, int radius)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            int d = radius * 2;
+            if (r.Width <= d || r.Height <= d) { path.AddRectangle(r); return path; }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 
