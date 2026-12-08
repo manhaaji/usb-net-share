@@ -3,13 +3,7 @@ name: build-exe
 on:
   push:
     branches: [ main ]
-    paths:
-      - '*.cs'
-      - '*.csproj'
-      - 'app.manifest'
-      - 'iphone_mode.py'
-      - 'libusb0.dll.b64'
-      - '.github/workflows/build.yml'
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -64,17 +58,22 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
 
       - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.6 *> $null
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create v1.0.6 --title "USB Net Share 1.0.6" --notes-file RELEASE-1.0.6.md
+            $notes = "RELEASE-$ver.md"
+            if (Test-Path $notes) { gh release create $tag --title "USB Net Share $ver" --notes-file $notes }
+            else { gh release create $tag --title "USB Net Share $ver" --generate-notes }
           }
-          $names = gh release view v1.0.6 --json assets -q '.assets[].name'
+          $names = gh release view $tag --json assets -q '.assets[].name'
           if ($names -contains "UsbNetShare.exe") {
             "asset already published - keeping it so the published hash stays stable"
           } else {
-            gh release upload v1.0.6 out/UsbNetShare.exe shot.png
+            gh release upload $tag out/UsbNetShare.exe shot.png
           }
