@@ -29,6 +29,7 @@ namespace UsbNetShare.UsbNetShare
         private static string _active = "";
         private static string _apNic = "";
         private static bool _hostedConfigured;
+        private static bool _icsStarted;
         private static WiFiDirectAdvertisementPublisher _publisher;
         private static string _lastError = "";
         public static string StartupNote = "";
@@ -38,7 +39,7 @@ namespace UsbNetShare.UsbNetShare
 
         private static void SaveState(string mech, string nic, string ssid)
         {
-            try { System.IO.File.WriteAllText(StatePath, mech + "|" + (nic ?? "") + "|" + (ssid ?? "")); }
+            try { System.IO.File.WriteAllText(StatePath, mech + "|" + (nic ?? "") + "|" + (ssid ?? "") + "|" + (_icsStarted ? "1" : "0")); }
             catch (Exception ex) { Log.Write("AP: state save: " + ex.Message); }
         }
 
@@ -59,12 +60,15 @@ namespace UsbNetShare.UsbNetShare
             try { had = System.IO.File.Exists(StatePath); } catch { }
             if (had)
             {
+                bool icsWasOurs = false;
                 try
                 {
                     string[] parts = System.IO.File.ReadAllText(StatePath).Split('|');
                     mech = parts.Length > 0 ? parts[0] : "";
+                    icsWasOurs = parts.Length > 3 && parts[3] == "1";
                 }
                 catch (Exception ex) { Log.Write("AP: state read: " + ex.Message); }
+                if (icsWasOurs) { Ics.StopService(); Log.Write("AP: put the sharing service back to stopped"); }
             }
             try { Ics.UnshareAll(); } catch (Exception ex) { Log.Write("AP: cleanup unshare: " + ex.Message); }
             if (mech == "hosted")
@@ -139,12 +143,17 @@ namespace UsbNetShare.UsbNetShare
 
             string plain = "البرنامج مش قادر يفتح شبكة على كارت الواي فاي في الجهاز ده.";
             string e = _lastError ?? "";
-            if (e.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("0x80070005", StringComparison.OrdinalIgnoreCase) >= 0
+            if (e == "NO_UPLINK") plain = "الكمبيوتر مش متصل بنت دلوقتي، فمفيش نت أشاركه مع الموبايل.";
+            else if (e == "ICS_SERVICE") plain = "خدمة مشاركة الاتصال في ويندوز مش عايزة تشتغل، فقفلت الشبكة تاني.";
+            else if (e == "NO_CONNS") plain = "مكوّن مشاركة الاتصال مش لاقي كروت الشبكة، فقفلت الشبكة تاني.";
+            else if (e == "SHARE_FAILED") plain = "الشبكة اتفتحت بس مشاركة النت عليها فشلت، فقفلت الشبكة تاني.";
+            else if (e.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("0x80070005", StringComparison.OrdinalIgnoreCase) >= 0
                 || e.IndexOf("0x800704EC", StringComparison.OrdinalIgnoreCase) >= 0)
                 plain = "ويندوز رفض يفتح الشبكة بسياسة على الجهاز ده، والبرنامج مش بيغيّر السياسة.";
             else if (e.IndexOf("adapter", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("الكارت", StringComparison.Ordinal) >= 0
                 || e.IndexOf("مش ظاهر", StringComparison.Ordinal) >= 0)
                 plain = "كارت الواي فاي مش قادر يفتح شبكة. مفيش حاجة اتغيرت على الجهاز.";
+            if (_icsStarted) { Ics.StopService(); _icsStarted = false; }
             Log.Write("AP: giving up: " + e);
             return plain + " (التفاصيل في السجل)";
         }
@@ -266,10 +275,13 @@ namespace UsbNetShare.UsbNetShare
             try
             {
                 Diag d = Diagnostics.Collect();
-                if (string.IsNullOrEmpty(d.UplinkName)) return "مفيش اتصال نت على الكمبيوتر أشاركه.";
+                if (string.IsNullOrEmpty(d.UplinkName)) return "NO_UPLINK";
+                int svc = Ics.EnsureService();
+                if (svc < 0) return "ICS_SERVICE";
+                if (svc == 1) { _icsStarted = true; Log.Write("AP: started the sharing service for this run"); }
                 Ics.Conn pub = FindConn(d.UplinkName, d.UplinkDescription);
                 Ics.Conn priv = FindConn(nic, null);
-                if (pub == null || priv == null) return "مكوّن مشاركة الاتصال مش لاقي الكروت المطلوبة.";
+                if (pub == null || priv == null) return "NO_CONNS";
                 Ics.Share(pub, priv);
                 Log.Write("AP: shared " + pub.Name + " -> " + priv.Name);
                 return "";
@@ -277,7 +289,7 @@ namespace UsbNetShare.UsbNetShare
             catch (Exception ex)
             {
                 Log.Write("AP: ICS share: " + ex);
-                return "مشاركة الاتصال على الشبكة المؤقتة فشلت: " + ex.Message;
+                return "SHARE_FAILED";
             }
         }
 
@@ -338,6 +350,7 @@ namespace UsbNetShare.UsbNetShare
             try { Ics.UnshareAll(); } catch (Exception ex) { Log.Write("AP: unshare: " + ex.Message); }
             StopHosted();
             StopPublisher();
+            if (_icsStarted) { Ics.StopService(); _icsStarted = false; }
             _active = "";
             _apNic = "";
             ClearState();
