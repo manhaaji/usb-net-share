@@ -538,7 +538,7 @@ namespace UsbNetShare
             sb.AppendLine("• مفيش نوافذ إعدادات ولا إشعارات من البرنامج. اللي بيظهر على الشاشة: طلب صلاحية المدير عند فتح البرنامج.");
             sb.AppendLine();
             sb.AppendLine("== الأدوات ==");
-            sb.AppendLine("adb: " + (d.AdbPresent ? "متاح" : "هينزّل عند أول استخدام") + " | Gnirehtet: " + (d.GnirehtetPresent ? "متاح" : "هينزّل عند أول استخدام") + " | Python: " + (d.PythonPresent ? "موجود" : "مش موجود"));
+            sb.AppendLine("أدوات أندرويد: " + ((d.AdbPresent && d.GnirehtetPresent) ? "جاهزة" : "هتنزّل لوحدها أول مرة"));
             return sb.ToString();
         }
     }
@@ -648,7 +648,12 @@ namespace UsbNetShare
             foreach (string line in list.Split('\n'))
             {
                 string t = line.Trim();
-                if (t.EndsWith("\tdevice")) ready.Add(t.Split('\t')[0]);
+                if (t.EndsWith("\tdevice"))
+                {
+                    string serial = t.Split('\t')[0].Trim();
+                    if (System.Text.RegularExpressions.Regex.IsMatch(serial, @"^[A-Za-z0-9._:-]{4,64}$")) ready.Add(serial);
+                    else Log.Write("adb: تجاهلت سطر مش شكل سيريال: " + t);
+                }
                 if (t.Contains("unauthorized")) unauthorized = true;
             }
             if (ready.Count == 0)
