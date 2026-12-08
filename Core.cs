@@ -18,6 +18,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Threading;
 using System;
+using UsbNetShare.UsbNetShare;
 using Windows.Networking.Connectivity;
 using Windows.Networking.NetworkOperators;
 
@@ -254,6 +255,45 @@ namespace UsbNetShare
                 }
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Starts the Windows Internet Connection Sharing service when it is not running.
+        /// Returns 0 when it was already running, 1 when we started it, -1 when it would not start.
+        /// </summary>
+        public static int EnsureService()
+        {
+            try
+            {
+                string q = Proc.Run("sc.exe", "query SharedAccess", 8000);
+                if (q.IndexOf("RUNNING", StringComparison.OrdinalIgnoreCase) >= 0) return 0;
+                string r = Proc.Run("sc.exe", "start SharedAccess", 25000);
+                Log.Write("ics: start SharedAccess: " + OneLine(r));
+                string q2 = Proc.Run("sc.exe", "query SharedAccess", 8000);
+                return q2.IndexOf("RUNNING", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : -1;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("ics: service: " + ex.Message);
+                return -1;
+            }
+        }
+
+        /// <summary>Puts the sharing service back the way we found it.</summary>
+        public static void StopService()
+        {
+            try
+            {
+                string r = Proc.Run("sc.exe", "stop SharedAccess", 20000);
+                Log.Write("ics: stop SharedAccess: " + OneLine(r));
+            }
+            catch (Exception ex) { Log.Write("ics: service stop: " + ex.Message); }
+        }
+
+        private static string OneLine(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "(فاضي)";
+            return s.Replace("\r", " ").Replace("\n", " ").Trim();
         }
     }
 }
@@ -1214,17 +1254,28 @@ namespace UsbNetShare
                 if (p != null) p.Report("لقيت موبايل أندرويد — بشغّل المشاركة...");
                 return await AndroidShare.StartAsync(p);
             }
+            string note = "";
             if (dev.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "الموبايل موصول بس محتاج توافق على رسالة «Allow USB debugging» اللي على شاشته، وبعدها اضغط «ابدأ المشاركة» تاني.";
+                note = "الموبايل موصول بس محتاج توافق على رسالة «Allow USB debugging» اللي على شاشته. ";
 
-            if (!d.AdbPresent)
-            {
-                if (p != null) p.Report("بنزّل أدوات أندرويد (أول مرة بس)...");
-                string r = await AndroidShare.StartAsync(p);
-                return r;
-            }
+            return note + await OpenApAsync(p);
+        }
 
-            return "مفيش موبايل متعرّف عليه. اتأكد إن الكابل موصول، وإن «تصحيح USB» مفعّل (أندرويد) أو «نقطة الاتصال الشخصية» شغالة (آيفون)، وبعدها اضغط «ابدأ المشاركة» تاني.";
+        /// <summary>
+        /// No phone over the cable, so open the program's own access point on the Wi-Fi radio.
+        /// Returns the one Arabic line the window shows.
+        /// </summary>
+        private static async Task<string> OpenApAsync(IProgress<string> p)
+        {
+            if (p != null) p.Report("بفتح شبكة على الواي فاي...");
+            Settings st = Settings.Load();
+            string ap = await Ap.StartAsync(st.Ssid, st.Password, p);
+            if (string.IsNullOrEmpty(ap))
+                return "الشبكة شغّالة. من الموبايل: Wi-Fi → " + st.Ssid + " → كلمة السر: " + st.Password;
+            Log.Write("AP: mechanisms failed, trying the windows tethering manager: " + ap);
+            string mgr = await Ap.StartManagerAsync(st.Ssid, st.Password);
+            if (!string.IsNullOrEmpty(mgr)) return ap + Environment.NewLine + mgr;
+            return "الشبكة شغّالة من مدير ويندوز. من الموبايل: Wi-Fi → " + st.Ssid + " → كلمة السر: " + st.Password;
         }
     }
 }
