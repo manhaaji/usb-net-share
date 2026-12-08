@@ -1,4 +1,4 @@
-<#
+﻿<#
   USB Net Share - installer (per user, no admin rights needed).
 
   What it does:
@@ -18,8 +18,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$script:Version = '1.0.0'
+$script:Version = '1.0.1'
 $Src  = Split-Path -Parent $PSCommandPath
 $Dest = Join-Path $env:LOCALAPPDATA 'Programs\UsbNetShare'
 $BinDir = Join-Path $Dest 'bin'
