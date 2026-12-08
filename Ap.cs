@@ -151,12 +151,38 @@ namespace UsbNetShare.UsbNetShare
             Log.Write("AP: every mechanism refused");
 
             var sb = new StringBuilder();
-            sb.AppendLine(lines.Count == 2
-                ? "جربت طريقتين، والاتنين رفضوا على الكارت ده:"
-                : "جربت تلات طرق، والتلاتة رفضوا على الكارت ده:");
+            if (UplinkIsTheOnlyRadio())
+                sb.AppendLine("النت عندك جاي على نفس كارت الواي فاي، والكارت ده مش بيقدر يفتح شبكة ويستقبل نت في نفس الوقت.");
+            else
+                sb.AppendLine(lines.Count == 2
+                    ? "جربت طريقتين، والاتنين رفضوا على الكارت ده:"
+                    : "جربت تلات طرق، والتلاتة رفضوا على الكارت ده:");
             foreach (string l in lines) sb.AppendLine(l);
             sb.Append("(التفاصيل في السجل)");
             return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>
+        /// True when the internet comes in on the one and only Wi-Fi adapter that is up, which is the
+        /// case where the radio is asked to carry the uplink and host the access point at the same time.
+        /// </summary>
+        private static bool UplinkIsTheOnlyRadio()
+        {
+            try
+            {
+                Diag d = Diagnostics.Collect();
+                if (string.IsNullOrEmpty(d.UplinkName)) return false;
+                int upRadios = 0;
+                bool uplinkIsRadio = false;
+                foreach (AdapterInfo a in d.Adapters)
+                {
+                    if (!a.IsWireless || a.Status != "Up") continue;
+                    upRadios++;
+                    if (string.Equals(a.Name, d.UplinkName, StringComparison.OrdinalIgnoreCase)) uplinkIsRadio = true;
+                }
+                return uplinkIsRadio && upRadios == 1;
+            }
+            catch (Exception ex) { Log.Write("AP: radio check: " + ex.Message); return false; }
         }
 
         private static string Label(string mech)
