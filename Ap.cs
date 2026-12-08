@@ -31,8 +31,52 @@ namespace UsbNetShare.UsbNetShare
         private static bool _hostedConfigured;
         private static WiFiDirectAdvertisementPublisher _publisher;
         private static string _lastError = "";
+        public static string StartupNote = "";
 
         public static string Active { get { return _active; } }
+        public static string StatePath { get { return System.IO.Path.Combine(AppEnv.DataDir, "ap-state.txt"); } }
+
+        private static void SaveState(string mech, string nic, string ssid)
+        {
+            try { System.IO.File.WriteAllText(StatePath, mech + "|" + (nic ?? "") + "|" + (ssid ?? "")); }
+            catch (Exception ex) { Log.Write("AP: state save: " + ex.Message); }
+        }
+
+        private static void ClearState()
+        {
+            try { if (System.IO.File.Exists(StatePath)) System.IO.File.Delete(StatePath); }
+            catch (Exception ex) { Log.Write("AP: state clear: " + ex.Message); }
+        }
+
+        /// <summary>
+        /// Cleans up whatever a previous run left behind (sharing that survived a restart, a hosted
+        /// network left in allow mode). Runs on every launch, costs nothing when there is no state.
+        /// </summary>
+        public static string CleanupLeftover()
+        {
+            bool had = false;
+            string mech = "";
+            try { had = System.IO.File.Exists(StatePath); } catch { }
+            if (had)
+            {
+                try
+                {
+                    string[] parts = System.IO.File.ReadAllText(StatePath).Split('|');
+                    mech = parts.Length > 0 ? parts[0] : "";
+                }
+                catch (Exception ex) { Log.Write("AP: state read: " + ex.Message); }
+            }
+            try { Ics.UnshareAll(); } catch (Exception ex) { Log.Write("AP: cleanup unshare: " + ex.Message); }
+            if (mech == "hosted")
+            {
+                Proc.Run("netsh.exe", "wlan stop hostednetwork", 15000);
+                Proc.Run("netsh.exe", "wlan set hostednetwork mode=disallow", 15000);
+            }
+            ClearState();
+            if (!had) return null;
+            Log.Write("AP: cleaned up leftovers from a previous run (" + mech + ")");
+            return "نضّفت أثر شبكة من مرة فاتت، والجهاز رجع زي ما كان.";
+        }
         public static string LastError { get { return _lastError; } }
 
         public static string ActiveLabel
@@ -93,7 +137,16 @@ namespace UsbNetShare.UsbNetShare
                 _lastError = err3;
             }
 
-            return "البرنامج مش قادر يفتح شبكة على كارت الواي فاي ده. جرّب: " + _lastError;
+            string plain = "البرنامج مش قادر يفتح شبكة على كارت الواي فاي في الجهاز ده.";
+            string e = _lastError ?? "";
+            if (e.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("0x80070005", StringComparison.OrdinalIgnoreCase) >= 0
+                || e.IndexOf("0x800704EC", StringComparison.OrdinalIgnoreCase) >= 0)
+                plain = "ويندوز رفض يفتح الشبكة بسياسة على الجهاز ده، والبرنامج مش بيغيّر السياسة.";
+            else if (e.IndexOf("adapter", StringComparison.OrdinalIgnoreCase) >= 0 || e.IndexOf("الكارت", StringComparison.Ordinal) >= 0
+                || e.IndexOf("مش ظاهر", StringComparison.Ordinal) >= 0)
+                plain = "كارت الواي فاي مش قادر يفتح شبكة. مفيش حاجة اتغيرت على الجهاز.";
+            Log.Write("AP: giving up: " + e);
+            return plain + " (التفاصيل في السجل)";
         }
 
         private static async Task<string> StartHostedAsync(string ssid, string pass, IProgress<string> p)
@@ -118,6 +171,7 @@ namespace UsbNetShare.UsbNetShare
             }
             _active = "hosted";
             _apNic = nic;
+            SaveState("hosted", nic, ssid);
             Log.Write("AP: hosted network up on " + nic);
             return "";
         }
@@ -160,6 +214,7 @@ namespace UsbNetShare.UsbNetShare
             }
             _active = "wifidirect";
             _apNic = nic;
+            SaveState("wifidirect", nic, ssid);
             Log.Write("AP: wi-fi direct up on " + nic);
             return "";
         }
@@ -285,6 +340,7 @@ namespace UsbNetShare.UsbNetShare
             StopPublisher();
             _active = "";
             _apNic = "";
+            ClearState();
             Log.Write("AP: stopped (" + what + "), sharing removed, hosted network disallowed");
             if (what == "hosted") return "قفلت الشبكة المؤقتة وشيلت المشاركة.";
             if (what == "wifidirect") return "قفلت شبكة Wi-Fi Direct وشيلت المشاركة.";
