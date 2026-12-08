@@ -9,6 +9,22 @@
 
 ---
 
+## النسخة الحالية: ملف exe واحد
+
+نزّل **[UsbNetShare.exe](https://github.com/manhaaji/usb-net-share/releases/latest/download/UsbNetShare.exe)** ودوس عليه دبل كليك — مفيش فك ضغط، مفيش سكربتات، مفيش تثبيت.
+
+- ويندوز هيقول «Windows protected your PC» لأن الملف مش موقّع — دوس **More info** ثم **Run anyway**.
+- وبعدها طلب صلاحية مدير — أيوه، محتاجها عشان الهوت سبوت ومشاركة الاتصال.
+- البرنامج ملف واحد جوه .NET — مش محتاج تسطّب أي حاجة تانية.
+
+الكود بتاع الـ exe في `App.cs` و `Core.cs` و `Guides.cs` و `UsbNetShare.csproj`، والبناء بيحصل تلقائي على GitHub Actions في `.github/workflows/build.yml`، والملف بيتحط على الـ release لوحده.
+
+### الطريقة القديمة بالسكربتات
+
+الملفات `install.cmd` و `install.ps1` و `UsbNetShare.ps1` لسه موجودة كمرجع، بس مش الطريقة المقصودة للتشغيل.
+
+---
+
 ## المتطلبات
 
 | | |
@@ -148,7 +164,7 @@
 
 ## حالة النسخة
 
-دي نسخة **1.0.0**. الكود مكتوب ومتراجع، وكل ملفات PowerShell بتتحقق من الـ parser، وفيه اختبارات داخلية للأجزاء المنطقية (`UsbNetShare.ps1 -Action selftest`). بس **ما اتجربتش على جهاز ويندوز حقيقي ولا على موبايل حقيقي** وقت النشر — يعني ممكن تحتاج تعديل صغير في أول تشغيل.
+دي نسخة **1.0.2**. الكود مكتوب ومتراجع، وكل ملفات PowerShell بتتحقق من الـ parser، وفيه اختبارات داخلية للأجزاء المنطقية (`UsbNetShare.ps1 -Action selftest`). بس **ما اتجربتش على جهاز ويندوز حقيقي ولا على موبايل حقيقي** وقت النشر — يعني ممكن تحتاج تعديل صغير في أول تشغيل.
 
 أول حاجة تعملها لو حصلت مشكلة: زرار **تشخيص كامل**، وبعدين ابعت `usb-net-share.log`. اللوج فيه كل خطوة ونتيجتها.
 
@@ -183,4 +199,4 @@
 
 Install: download the ZIP, run `install.cmd` (per-user, no admin). Android needs USB debugging. The iPhone path needs a one-time elevated setup with Python 3 on PATH, which installs a libusb-win32 filter driver scoped to the iPhone.
 
-Status: v1.0.0. The code is reviewed, every PowerShell file is parser-checked, and the pure logic has self-tests — but it has not been run on a real Windows machine or a real phone yet. See THIRD_PARTY_NOTICES.md for licenses.
+Status: v1.0.2. The code is reviewed, every PowerShell file is parser-checked, and the pure logic has self-tests — but it has not been run on a real Windows machine or a real phone yet. See THIRD_PARTY_NOTICES.md for licenses.
