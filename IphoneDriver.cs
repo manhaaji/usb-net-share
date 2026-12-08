@@ -192,7 +192,8 @@ namespace UsbNetShare.UsbNetShare
         {
             var lines = new List<string>();
             if (!Diagnostics.IsAdmin()) { lines.Add("تسطيب درايفر الكابل محتاج صلاحية مدير."); return lines; }
-            List<string> devs = CompositeInstances();
+            var devs = new List<string>();
+            foreach (string d in CompositeInstances()) if (NodePresent(d)) devs.Add(d);
             if (devs.Count == 0) { lines.Add("وصّل كابل الآيفون الأول، وبعدها جرّب تاني. ما اتغيّرش حاجة."); return lines; }
 
             string dir = EnsureDriverFiles();
@@ -535,6 +536,17 @@ namespace UsbNetShare.UsbNetShare
         private static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, int flags);
 
         private const int DN_HAS_PROBLEM = 0x00000400;
+
+        /// <summary>True when the device is actually plugged in right now, not just remembered in the registry.</summary>
+        private static bool NodePresent(string id)
+        {
+            try
+            {
+                uint inst;
+                return CM_Locate_DevNodeW(out inst, id, 0) == 0;
+            }
+            catch { return false; }
+        }
 
         /// <summary>True when Windows knows the node and is unhappy with it (Code 10, 28, 43...).</summary>
         private static bool NodeHasProblem(string id, out uint problem)
