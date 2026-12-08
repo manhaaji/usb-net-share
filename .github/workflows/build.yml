@@ -3,6 +3,13 @@ name: build-exe
 on:
   push:
     branches: [ main ]
+    paths:
+      - '*.cs'
+      - '*.csproj'
+      - 'app.manifest'
+      - 'iphone_mode.py'
+      - 'libusb0.dll.b64'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
@@ -49,4 +56,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create v1.0.2 --title "USB Net Share 1.0.2" --notes-file RELEASE-1.0.2.md
           }
-          gh release upload v1.0.2 out/UsbNetShare.exe --clobber
+          $names = gh release view v1.0.2 --json assets -q '.assets[].name'
+          if ($names -contains "UsbNetShare.exe") {
+            "asset already published - keeping it so the published hash stays stable"
+          } else {
+            gh release upload v1.0.2 out/UsbNetShare.exe
+          }
