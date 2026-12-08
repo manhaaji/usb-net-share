@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace UsbNetShare.UsbNetShare
 {
@@ -341,6 +342,10 @@ namespace UsbNetShare.UsbNetShare
 
                 List<string> again = Restore();
                 Check("second restore is a no-op", again.Count == 1 && again[0] == "مفيش حاجة محتاجة ترجع.", string.Join(" | ", again));
+                string probeLine = Probe();
+                Check("read-only probe is safe with no phone", probeLine.IndexOf("ما غيّرتش حاجة", StringComparison.Ordinal) >= 0, probeLine);
+                string sw = SwitchAsync(null).GetAwaiter().GetResult();
+                Check("switch refuses with no phone", sw.IndexOf("مش شايف الآيفون", StringComparison.Ordinal) >= 0, sw);
                 Check("problem-node scan runs", ProblemNodes() != null, "scanned");
                 List<string> nope = RemoveNodeAndRescan();
                 Check("node removal on nothing is safe", nope.Count >= 1 && nope[0].IndexOf("مفيش حاجة", StringComparison.Ordinal) >= 0 || nope[0].IndexOf("صلاحية", StringComparison.Ordinal) >= 0, string.Join(" | ", nope));
@@ -449,6 +454,32 @@ namespace UsbNetShare.UsbNetShare
             if (text.IndexOf("err=open", StringComparison.Ordinal) >= 0)
                 return "الآيفون موصول بس ويندوز مش سايبه للبرنامج. غالبًا الدرايفر لسه مش مسطّب. ما غيّرتش حاجة.";
             return "الآيفون مش موصول، أو الدرايفر مش مسطّب، فمش شايفه. ما غيّرتش حاجة.";
+        }
+
+        /// <summary>
+        /// Switches the phone to the network mode the cable needs, then shares the PC's internet to the
+        /// adapter it brings up. Refuses, changing nothing, when the phone is not reachable through the
+        /// filter yet.
+        /// </summary>
+        public static async Task<string> SwitchAsync(IProgress<string> p)
+        {
+            string probe = RunChild("--mode-probe");
+            if (probe == null || !probe.StartsWith("MODE ok=1", StringComparison.Ordinal))
+            {
+                Log.Write("iphone: switch refused, probe said: " + (probe ?? "(no answer)"));
+                return "البرنامج مش شايف الآيفون على الكابل. وصّل الكابل، واتأكد إن درايفر الكابل متسطّب، وبعدها جرّب تاني. ما اتغيّرش حاجة.";
+            }
+            if (p != null) p.Report("بطلب من الآيفون وضع الشبكة...");
+            string set = RunChild("--mode-set 3");
+            if (set == null || !set.StartsWith("MODE ok=1 set=", StringComparison.Ordinal))
+            {
+                Log.Write("iphone: switch refused by device: " + (set ?? "(no answer)"));
+                return "الآيفون رفض طلب التبديل. ما اتغيّرش حاجة على الكمبيوتر. افصل الكابل ورجّعه وجرّب تاني.";
+            }
+            if (p != null) p.Report("الآيفون قبل التبديل، بمستنى كارت الشبكة...");
+            Diag d = Diagnostics.Collect();
+            string shared = await IphoneShare.StartAsync(d, p).ConfigureAwait(false);
+            return shared;
         }
 
         private static string RunChild(string arg)
