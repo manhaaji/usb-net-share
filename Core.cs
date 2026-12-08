@@ -379,6 +379,9 @@ namespace UsbNetShare
                         string product = Convert.ToString(k.GetValue("ProductName"));
                         string display = Convert.ToString(k.GetValue("DisplayVersion"));
                         if (string.IsNullOrEmpty(display)) display = Convert.ToString(k.GetValue("ReleaseId"));
+                        int build = Environment.OSVersion.Version.Build;
+                        if (build >= 22000 && product != null && product.StartsWith("Windows 10"))
+                            product = product.Replace("Windows 10", "Windows 11");
                         return (product + " " + display).Trim();
                     }
                 }
@@ -398,30 +401,48 @@ namespace UsbNetShare
         public static List<string> PolicyLocks()
         {
             var found = new List<string>();
-            var targets = new[]
+            try
             {
-                new[] { @"SOFTWARE\Policies\Microsoft\Windows\Network Connections", "NC_ShowSharedAccessUI", "منع واجهة مشاركة الاتصال (Group Policy)" },
-                new[] { @"SOFTWARE\Microsoft\PolicyManager\current\device\WiFi", "AllowWiFiHotSpotReporting", "سياسة MDM: منع الهوت سبوت" },
-                new[] { @"SOFTWARE\Microsoft\PolicyManager\default\WiFi\AllowWiFiHotSpotReporting", "Value", "سياسة MDM (افتراضي): منع الهوت سبوت" },
-                new[] { @"SOFTWARE\Microsoft\PolicyManager\current\device\WiFi", "AllowInternetSharing", "سياسة MDM: منع مشاركة الاتصال" },
-                new[] { @"SOFTWARE\Microsoft\PolicyManager\default\WiFi\AllowInternetSharing", "Value", "سياسة MDM (افتراضي): منع مشاركة الاتصال" }
-            };
-            foreach (string[] t in targets)
-            {
-                try
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\PolicyManager\current\device\WiFi"))
                 {
-                    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(t[0]))
+                    if (k != null)
                     {
-                        if (k == null) continue;
-                        object v = k.GetValue(t[1]);
-                        if (v == null) continue;
-                        int iv;
-                        if (int.TryParse(Convert.ToString(v), out iv) && iv == 0) found.Add(t[2] + " = " + iv);
+                        object a = k.GetValue("AllowWiFiHotSpotReporting");
+                        if (a != null && Convert.ToInt32(a) == 0) found.Add("سياسة MDM قافلة الهوت سبوت (AllowWiFiHotSpotReporting = 0)");
+                        object b = k.GetValue("AllowInternetSharing");
+                        if (b != null && Convert.ToInt32(b) == 0) found.Add("سياسة MDM قافلة مشاركة الاتصال (AllowInternetSharing = 0)");
                     }
                 }
-                catch { }
             }
+            catch { }
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\PolicyManager\default\WiFi\AllowWiFiHotSpotReporting"))
+                {
+                    if (k != null)
+                    {
+                        object v = k.GetValue("Value");
+                        if (v != null && Convert.ToInt32(v) == 0) found.Add("سياسة MDM (افتراضي) قافلة الهوت سبوت");
+                    }
+                }
+            }
+            catch { }
             return found;
+        }
+
+        /// <summary>NC_ShowSharedAccessUI=0 hides the sharing UI. It does NOT block the hotspot API.</summary>
+        public static bool SharingUiHidden()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\Network Connections"))
+                {
+                    if (k == null) return false;
+                    object v = k.GetValue("NC_ShowSharedAccessUI");
+                    return v != null && Convert.ToInt32(v) == 0;
+                }
+            }
+            catch { return false; }
         }
 
         public static string Summary(Diag d)
@@ -444,11 +465,13 @@ namespace UsbNetShare
                 ? "النت على الكمبيوتر: مش لاقي اتصال نت أشاركه."
                 : "النت على الكمبيوتر: جاي من " + d.UplinkName + ".");
 
-            if (d.PolicyLocks.Count == 0) sb.AppendLine("قفل سياسة على الهوت سبوت: مفيش.");
+            if (d.PolicyLocks.Count == 0) sb.AppendLine("قفل سياسة على الهوت سبوت: مفيش — مفيش حاجة من إدارة الجهاز بتمنع الهوت سبوت.");
             else
             {
                 sb.AppendLine("قفل سياسة على الهوت سبوت: أيوه — " + string.Join(" ، ", d.PolicyLocks.ToArray()) + ". البرنامج مش بيغيّر السياسة.");
             }
+            if (Diagnostics.SharingUiHidden())
+                sb.AppendLine("ملاحظة: واجهة «مشاركة الاتصال» في ويندوز مخفية بسياسة (NC_ShowSharedAccessUI = 0). دي بتخفي الواجهة بس ومش بتمنع الهوت سبوت ولا مشاركة الاتصال.");
 
             sb.AppendLine(d.HasIphoneNic
                 ? "آيفون: ظاهر ككارت شبكة (" + d.IphoneName + ") — جاهز للمشاركة."
@@ -495,7 +518,8 @@ namespace UsbNetShare
             sb.AppendLine("== اللي بيمنع ==");
             bool any = false;
             if (!d.HasWireless) { sb.AppendLine("• مفيش كارت واي فاي شغّال."); any = true; }
-            foreach (string p in d.PolicyLocks) { sb.AppendLine("• قفل سياسة على الجهاز: " + p); any = true; }
+            foreach (string p in d.PolicyLocks) { sb.AppendLine("• قفل سياسة بيمنع الهوت سبوت: " + p); any = true; }
+            if (Diagnostics.SharingUiHidden()) sb.AppendLine("• واجهة مشاركة الاتصال مخفية بسياسة (مش بتمنع الهوت سبوت).");
             if (!string.Equals(d.WlanSvc, "RUNNING", StringComparison.OrdinalIgnoreCase)) { sb.AppendLine("• خدمة WlanSvc حالتها: " + d.WlanSvc); any = true; }
             if (!string.Equals(d.IcsSvc, "RUNNING", StringComparison.OrdinalIgnoreCase)) { sb.AppendLine("• خدمة الهوت سبوت icssvc حالتها: " + d.IcsSvc + " (بتتشغّل لوحدها لما تبدأ الهوت سبوت)"); }
             if (!d.IcsInstalled) { sb.AppendLine("• مكوّن مشاركة الاتصال مش متاح — الشير بالكابل مش هيشتغل."); any = true; }
@@ -599,27 +623,44 @@ namespace UsbNetShare
             if (ready.Count == 0)
             {
                 if (unauthorized)
-                    return "الموبايل موصول بس لازم توافق على رسالة «Allow USB debugging» اللي ظهرت على شاشته، وبعدين اضغط ابدأ تاني.";
-                return "مفيش موبايل أندرويد متعرّف عليه. اتأكد إن الكابل موصول وإن «تصحيح USB» (USB debugging) مفعّل في خيارات المطوّر، وجرّب تغيّر وضع USB لـ File transfer.";
+                    return "الموبايل موصول بس لازم توافق على رسالة «Allow USB debugging» اللي ظهرت على شاشته، وبعدين اضغط «ابدأ المشاركة» تاني.";
+                return "مفيش موبايل أندرويد متعرّف عليه. اتأكد إن الكابل موصول وإن «تصحيح USB» مفعّل، وجرّب تغيّر وضع USB لـ File transfer.";
             }
             _serial = ready[0];
             if (p != null) p.Report("الموبايل: " + _serial);
 
+            string apk = Path.Combine(Path.GetDirectoryName(GnirehtetPath), "gnirehtet.apk");
+            if (p != null) p.Report("بسطّب تطبيق Gnirehtet على الموبايل...");
+            string inst = Proc.Run(AdbPath, "-s " + _serial + " install -r \"" + apk + "\"", 180000);
+            Log.Write("adb install: " + inst);
+            if (inst.IndexOf("Success", StringComparison.OrdinalIgnoreCase) < 0)
+                return "تطبيق Gnirehtet مش راضي يتسطّب على الموبايل. اللي رجع من adb:" + Environment.NewLine + inst.Trim();
+
             StopRelay();
-            string args = "run -s " + _serial;
-            if (p != null) p.Report("بشغّل Gnirehtet...");
-            _relay = Proc.Start(GnirehtetPath, args, Path.GetDirectoryName(GnirehtetPath));
-            await Task.Delay(6000).ConfigureAwait(false);
+            var sb = new StringBuilder();
+            if (p != null) p.Report("بشغّل الـ relay...");
+            _relay = Proc.Start(GnirehtetPath, "run -s " + _serial, Path.GetDirectoryName(GnirehtetPath));
+            if (_relay != null)
+            {
+                _relay.OutputDataReceived += (o, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
+                _relay.ErrorDataReceived += (o, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
+                _relay.BeginOutputReadLine();
+                _relay.BeginErrorReadLine();
+            }
+
+            await Task.Delay(7000).ConfigureAwait(false);
             bool alive = false;
             try { alive = _relay != null && !_relay.HasExited; } catch { }
+            string outp;
+            lock (sb) { outp = sb.ToString().Trim(); }
+
             if (!alive)
             {
-                string outp = "";
-                try { if (_relay != null) { outp = _relay.StandardOutput.ReadToEnd(); } } catch { }
                 Log.Write("gnirehtet exited: " + outp);
-                return "Gnirehtet وقف فوراً. جرّب تقفل البرنامج وتفتحه تاني كمسؤول، أو شوف الرسالة على الموبايل.\n" + outp.Trim();
+                if (outp.Length == 0) outp = "(مفيش أي رسالة من Gnirehtet نفسه)";
+                return "Gnirehtet وقف فوراً. اللي طلعه:" + Environment.NewLine + outp;
             }
-            return "شغّال: نت الكمبيوتر بقى على الموبايل عن طريق الكابل. (gnirehtet relay + تطبيق Gnirehtet على الموبايل).";
+            return "شغّال: نت الكمبيوتر بقى على الموبايل عن طريق الكابل.";
         }
 
         public static void StopRelay()
@@ -732,7 +773,12 @@ namespace UsbNetShare
             ConnectionProfile profile = NetworkInformation.GetInternetConnectionProfile();
             if (profile == null) return "مفيش اتصال نت على الكمبيوتر أشاركه.";
 
-            sb.AppendLine("الاتصال اللي هيتشارك: " + profile.ProfileName);
+            sb.AppendLine("مصدر النت اللي هيتشارك: " + profile.ProfileName + (profile.NetworkAdapter != null ? " (نوع الكارت: " + profile.NetworkAdapter.IanaInterfaceType + ")" : ""));
+            if (profile.NetworkAdapter != null)
+            {
+                string up = profile.ProfileName;
+                sb.AppendLine("ملاحظة: الهوت سبوت بيتبني على كارت الواي فاي. لو النت نفسه جاي من نفس كارت الواي فاي، ويندوز غالباً بيرفض المشاركة — ساعتها وصّل الكمبيوتر بكابل نت وجرّب تاني.");
+            }
 
             TetheringCapability cap;
             try
