@@ -496,6 +496,24 @@ namespace UsbNetShare
             {
                 var lines = await Task.Run(() => IphoneDriver.Restore());
                 foreach (string l in lines) Append(l);
+
+                var bad = await Task.Run(() => IphoneDriver.ProblemNodes());
+                if (bad.Count > 0)
+                {
+                    SetBusy(false, "");
+                    DialogResult fix = MessageBox.Show(
+                        "الآيفون ظاهر لويندوز بس مش شغّال. أشيله من ويندوز وأخلي ويندوز يقراه من الأول؟\nالآيفون نفسه ما بيتأثرش، بس ويندوز هينسى إعداداته للجهاز.",
+                        "الآيفون مش شغّال في ويندوز",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (fix == DialogResult.Yes)
+                    {
+                        SetBusy(true, "بشيل الجهاز وخلي ويندوز يقراه من الأول...");
+                        var fixedLines = await Task.Run(() => IphoneDriver.RemoveNodeAndRescan());
+                        foreach (string l in fixedLines) Append(l);
+                    }
+                }
             }
             catch (Exception ex) { Log.Write("restore: " + ex); Append("الاسترجاع: " + ex.Message); }
             finally { SetBusy(false, ""); }
