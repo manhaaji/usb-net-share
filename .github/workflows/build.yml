@@ -26,6 +26,23 @@ jobs:
           [IO.File]::WriteAllBytes("libusb0.dll", [Convert]::FromBase64String((Get-Content "libusb0.dll.b64" -Raw)))
           Get-Item app.ico, libusb0.dll | Select-Object Name, Length
 
+      - name: Fetch the driver files that travel inside the exe (SHA-256 pinned)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'lw32.zip'
+          Invoke-WebRequest -Uri 'https://github.com/mcuee/libusb-win32/releases/download/release_1.4.0.2/libusb-win32-bin-1.4.0.2.zip' -OutFile $zip -UseBasicParsing
+          $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "libusb-win32 zip sha256: $h"
+          if ($h -ne '00004c92cdb99be36e17fb2377165eb97e63b48ba895bfc04a642ea9c3e26d94') { throw "libusb-win32 zip hash mismatch: $h" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          $src = Join-Path $env:RUNNER_TEMP 'libusb-win32-bin-1.4.0.2'
+          New-Item -ItemType Directory -Force driver | Out-Null
+          Copy-Item (Join-Path $src 'bin/amd64/install-filter.exe') driver/
+          Copy-Item (Join-Path $src 'bin/amd64/libusb0.sys') driver/
+          Copy-Item (Join-Path $src 'bin/libusb0.cat') driver/
+          Copy-Item (Join-Path $src 'bin/libusb0.inf') driver/
+          Get-ChildItem driver | Select-Object Name,Length | Format-Table -AutoSize | Out-String | Write-Host
+
       - name: Publish single-file exe
         run: dotnet publish UsbNetShare.csproj -c Release -r win-x64 --self-contained true -o out
 
