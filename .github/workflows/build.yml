@@ -1,0 +1,51 @@
+name: build-exe
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Decode binary assets
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("app.ico", [Convert]::FromBase64String((Get-Content "app.ico.b64" -Raw)))
+          [IO.File]::WriteAllBytes("libusb0.dll", [Convert]::FromBase64String((Get-Content "libusb0.dll.b64" -Raw)))
+          Get-Item app.ico, libusb0.dll | Select-Object Name, Length
+
+      - name: Publish single-file exe
+        run: dotnet publish UsbNetShare.csproj -c Release -r win-x64 --self-contained true -o out
+
+      - name: Check the exe
+        shell: pwsh
+        run: |
+          $exe = "out/UsbNetShare.exe"
+          if (-not (Test-Path $exe)) { throw "exe not produced" }
+          $b = [IO.File]::ReadAllBytes($exe)
+          if ($b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw "not a PE file" }
+          $txt = [Text.Encoding]::Unicode.GetString($b)
+          if ($txt -notmatch "requireAdministrator") { throw "manifest missing" }
+          "size=" + $b.Length
+
+      - name: Attach to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.0.2 *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create v1.0.2 --title "USB Net Share 1.0.2" --notes-file RELEASE-1.0.2.md
+          }
+          gh release upload v1.0.2 out/UsbNetShare.exe --clobber
