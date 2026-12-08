@@ -263,9 +263,17 @@ namespace UsbNetShare
             _status.Text = busy ? what : "جاهز.";
         }
 
+        private string _lastBlock = "";
+
         private void Append(string text)
         {
             if (InvokeRequired) { BeginInvoke(new Action(() => Append(text))); return; }
+            if (text == _lastBlock)
+            {
+                _status.Text = "نفس النتيجة اللي قبلها — مفيش تغيير.";
+                return;
+            }
+            _lastBlock = text;
             _report.AppendText(Environment.NewLine + text + Environment.NewLine);
             _report.SelectionStart = _report.TextLength;
             _report.ScrollToCaret();
