@@ -778,16 +778,24 @@ namespace UsbNetShare
         private const string Script = @"$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 function Emit($o) { $o | ConvertTo-Json -Compress; exit 0 }
-function Fail([string]$code) { Emit @{ ok = $false; code = $code; state = $null; clients = $null; cap = $null; profile = $null; ssid = $null } }
+function Fail([string]$code) { Emit @{ ok = $false; code = $code; stage = $stage; detail = $detail; state = $null; clients = $null; cap = $cap; profile = $profile; ssid = $null } }
+$stage = 'init'
+$detail = $null
+$cap = $null
+$profile = $null
+$state = 'Unknown'
+$clients = $null
 try {
   $action = [string]$env:USBSHARE_ACTION
-  if (@('status','start','stop') -notcontains $action) { Fail 'internal' }
+  if (@('status','start','stop') -notcontains $action) { $stage = 'args'; Fail 'internal' }
+  $stage = 'runtime'
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
   $null = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime]
   $methods = [System.WindowsRuntimeSystemExtensions].GetMethods()
   $opAsTask = $methods | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
   $actAsTask = $methods | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
+  if ($null -eq $opAsTask -or $null -eq $actAsTask) { $stage = 'runtime'; $detail = 'no AsTask helper'; Fail 'internal' }
   function Wait-Op($op, [Type]$type) {
     $t = $opAsTask.MakeGenericMethod($type).Invoke($null, @($op))
     if (-not $t.Wait(25000)) { throw 'timeout' }
@@ -797,39 +805,53 @@ try {
     $t = $actAsTask.Invoke($null, @($act))
     if (-not $t.Wait(25000)) { throw 'timeout' }
   }
-  $profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
-  if ($null -eq $profile) {
-    if ($action -eq 'stop') { Emit @{ ok = $true; code = $null; state = 'Off'; clients = 0; cap = $null; profile = $null; ssid = $null } }
-    Emit @{ ok = $true; code = 'no_internet'; state = 'Off'; clients = $null; cap = $null; profile = $null; ssid = $null }
+  $stage = 'profile'
+  $p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+  if ($null -eq $p) {
+    if ($action -eq 'stop') { Emit @{ ok = $true; code = $null; stage = 'done'; detail = $null; state = 'Off'; clients = 0; cap = $null; profile = $null; ssid = $null } }
+    Emit @{ ok = $true; code = 'no_internet'; stage = 'done'; detail = $null; state = 'Off'; clients = $null; cap = $null; profile = $null; ssid = $null }
   }
-  $pname = $profile.ProfileName
-  $hasInternet = $profile.GetNetworkConnectivityLevel().ToString() -eq 'InternetAccess'
-  $cap = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::GetTetheringCapabilityFromConnectionProfile($profile).ToString()
+  $profile = $p.ProfileName
+  $hasInternet = $false
+  try { $hasInternet = ($p.GetNetworkConnectivityLevel().ToString() -eq 'InternetAccess') } catch { if (-not $detail) { $detail = 'connectivity level: ' + $_.Exception.Message } }
+  $stage = 'capability'
+  try {
+    $cap = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::GetTetheringCapabilityFromConnectionProfile($p).ToString()
+  } catch {
+    $cap = 'Throw'
+    if (-not $detail) { $detail = 'capability: ' + $_.Exception.Message }
+  }
   $capCode = $null
   if ($cap -eq 'Enabled') { $capCode = $null }
   elseif ($cap -like '*Hardware*') { $capCode = 'hardware_off' }
   elseif ($cap -like '*GroupPolicy*') { $capCode = 'policy' }
   elseif ($cap -like '*Operator*') { $capCode = 'policy' }
   elseif ($cap -like '*Sku*') { $capCode = 'nosku' }
+  elseif ($cap -eq 'Throw') { $capCode = 'unsupported' }
   else { $capCode = 'unsupported' }
-  $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($profile)
+  $stage = 'manager'
+  $mgr = $null
+  try { $mgr = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($p) } catch { if (-not $detail) { $detail = 'manager: ' + $_.Exception.Message } }
   if ($null -eq $mgr) { $capCode = 'unsupported' }
-  $state = 'Unknown'
-  $clients = $null
+  $stage = 'state'
   $curSsid = $null
   if ($null -ne $mgr) {
-    $state = $mgr.TetheringOperationalState.ToString()
-    $clients = $mgr.ClientCount
-    try { $curSsid = $mgr.GetCurrentAccessPointConfiguration().Ssid } catch { $curSsid = $null }
+    try {
+      $state = $mgr.TetheringOperationalState.ToString()
+      $clients = $mgr.ClientCount
+      $curSsid = $mgr.GetCurrentAccessPointConfiguration().Ssid
+    } catch { if (-not $detail) { $detail = 'state: ' + $_.Exception.Message } }
   }
   if ($action -eq 'status') {
     $code = $capCode
     if (-not $code -and -not $hasInternet) { $code = 'no_internet' }
-    Emit @{ ok = $true; code = $code; state = $state; clients = $clients; cap = $cap; profile = $pname; ssid = $curSsid }
+    Emit @{ ok = $true; code = $code; stage = 'done'; detail = $detail; state = $state; clients = $clients; cap = $cap; profile = $profile; ssid = $curSsid }
   }
   if ($action -eq 'start') {
+    $stage = 'start'
     if (-not $hasInternet) { Fail 'no_internet' }
     if ($capCode) { Fail $capCode }
+    if ($null -eq $mgr) { Fail 'unsupported' }
     if ($state -ne 'On') {
       $cfg = $mgr.GetCurrentAccessPointConfiguration()
       $wantSsid = [string]$env:USBSHARE_SSID
@@ -838,19 +860,21 @@ try {
       if ($wantPass.Length -ge 8) { $cfg.Passphrase = $wantPass }
       Wait-Act ($mgr.ConfigureAccessPointAsync($cfg))
       $res = Wait-Op ($mgr.StartTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-      if ($res.Status.ToString() -ne 'Success') { Emit @{ ok = $false; code = 'start_failed'; state = $res.Status.ToString(); clients = $null; cap = $cap; profile = $pname; ssid = $null } }
+      if ($res.Status.ToString() -ne 'Success') { $detail = 'status: ' + $res.Status.ToString(); Emit @{ ok = $false; code = 'start_failed'; stage = 'start'; detail = $detail; state = $res.Status.ToString(); clients = $null; cap = $cap; profile = $profile; ssid = $null } }
     }
     $nowSsid = $null
-    try { $nowSsid = $mgr.GetCurrentAccessPointConfiguration().Ssid } catch { $nowSsid = $null }
-    Emit @{ ok = $true; code = $null; state = 'On'; clients = $mgr.ClientCount; cap = $cap; profile = $pname; ssid = $nowSsid }
+    try { $nowSsid = $mgr.GetCurrentAccessPointConfiguration().Ssid } catch { }
+    Emit @{ ok = $true; code = $null; stage = 'done'; detail = $detail; state = 'On'; clients = $mgr.ClientCount; cap = $cap; profile = $profile; ssid = $nowSsid }
   }
+  $stage = 'stop'
   if ($state -ne 'Off') {
     $res = Wait-Op ($mgr.StopTetheringAsync()) ([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult])
-    if ($res.Status.ToString() -ne 'Success') { Fail 'stop_failed' }
+    if ($res.Status.ToString() -ne 'Success') { $detail = 'stop status: ' + $res.Status.ToString(); Fail 'stop_failed' }
   }
-  Emit @{ ok = $true; code = $null; state = 'Off'; clients = 0; cap = $cap; profile = $pname; ssid = $null }
+  Emit @{ ok = $true; code = $null; stage = 'done'; detail = $detail; state = 'Off'; clients = 0; cap = $cap; profile = $profile; ssid = $null }
 } catch {
-  Fail 'internal'
+  if (-not $detail) { $detail = $_.Exception.Message }
+  Emit @{ ok = $false; code = 'internal'; stage = $stage; detail = $detail; state = $null; clients = $null; cap = $cap; profile = $profile; ssid = $null }
 }";
 
         public sealed class Result
@@ -861,6 +885,8 @@ try {
             public string Cap;
             public string Profile;
             public string Ssid;
+            public string Stage;
+            public string Detail;
             public int Clients = -1;
             public string Raw = "";
         }
@@ -933,6 +959,8 @@ try {
                     r.Cap = GetStr(e, "cap");
                     r.Profile = GetStr(e, "profile");
                     r.Ssid = GetStr(e, "ssid");
+                    r.Stage = GetStr(e, "stage");
+                    r.Detail = GetStr(e, "detail");
                     int n;
                     if (int.TryParse(GetStr(e, "clients"), out n)) r.Clients = n;
                 }
@@ -972,8 +1000,7 @@ try {
             return Task.Run(() =>
             {
                 Result r = Call("start", ssid, pass, 90000);
-                Log.Write("hotspot start: ok=" + r.Ok + " code=" + r.Code + " state=" + r.State
-                    + " cap=" + r.Cap + " profile=" + r.Profile + " ssid=" + r.Ssid);
+                Log.Write("hotspot start: " + StatusSummary(r));
                 if (r.Ok && r.Code == null)
                 {
                     string name = string.IsNullOrEmpty(r.Ssid) ? ssid : r.Ssid;
@@ -989,7 +1016,7 @@ try {
             return Task.Run(() =>
             {
                 Result r = Call("stop", "", "", 60000);
-                Log.Write("hotspot stop: ok=" + r.Ok + " code=" + r.Code + " state=" + r.State);
+                Log.Write("hotspot stop: " + StatusSummary(r));
                 if (r.Raw.Length > 0) Log.Write("hotspot stop raw: " + r.Raw);
                 return r.Ok && r.Code == null ? "الهوت سبوت وقف." : Line(r);
             });
@@ -999,9 +1026,11 @@ try {
         public static string StatusSummary(Result r)
         {
             if (r == null) return "no answer";
-            return "ok=" + r.Ok + " code=" + (r.Code ?? "-") + " state=" + (r.State ?? "-")
-                + " cap=" + (r.Cap ?? "-") + " profile=" + (r.Profile ?? "-")
-                + " ssid=" + (r.Ssid ?? "-") + " clients=" + r.Clients;
+            string detail = r.Detail ?? "-";
+            if (detail.Length > 300) detail = detail.Substring(0, 300);
+            return "ok=" + r.Ok + " code=" + (r.Code ?? "-") + " stage=" + (r.Stage ?? "-")
+                + " state=" + (r.State ?? "-") + " cap=" + (r.Cap ?? "-") + " profile=" + (r.Profile ?? "-")
+                + " ssid=" + (r.Ssid ?? "-") + " clients=" + r.Clients + " detail=" + detail;
         }
 
         private static string Line(string text, string label)
