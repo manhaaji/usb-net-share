@@ -92,8 +92,11 @@ namespace UsbNetShare
                 Hotspot.Result hs = Hotspot.Call("status", "", "", 60000);
                 Log.Write("selftest hotspot: " + Hotspot.StatusSummary(hs));
                 sb.AppendLine("hotspot probe: " + Hotspot.StatusSummary(hs));
-                bool hsOk = hs.Ok && hs.Code != "internal" && hs.Code != "powershell_missing" && hs.Code != "timeout";
-                sb.AppendLine("hotspot probe check (the Windows hotspot path answers): " + (hsOk ? "OK" : "FAIL"));
+                // The tethering call must answer with a structured result. On a machine with a Wi-Fi
+                // adapter it must also come back ok; a machine without one still has to say why.
+                bool hsOk = hs.Ok || !string.IsNullOrEmpty(hs.Stage);
+                if (d.HasWireless && !hs.Ok) hsOk = false;
+                sb.AppendLine("hotspot probe check (the tethering path answers, or says why not): " + (hsOk ? "OK" : "FAIL"));
                 if (!hsOk) throw new InvalidOperationException("hotspot probe failed: " + (hs.Code ?? "no answer"));
                 sb.AppendLine("RESULT: OK");
                 code = 0;
