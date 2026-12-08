@@ -164,7 +164,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.0.3"; }
+            get { return "1.0.4"; }
         }
     }
 }
@@ -248,16 +248,19 @@ namespace UsbNetShare
             statusCard.Controls.Add(_headline);
 
             // action card
-            var actionCard = new Card { Dock = DockStyle.Top, Height = 128, Padding = new Padding(22, 18, 22, 18) };
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-            Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 210, 62);
-            Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 150, 62);
-            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 150, 62);
-            Style(_btnScan, "فحص تاني", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 130, 62);
+            var actionCard = new Card { Dock = DockStyle.Top, Height = 126, Padding = new Padding(22, 16, 22, 16) };
+            var actions = new Panel { Dock = DockStyle.Fill };
+            Style(_btnGo, "ابدأ المشاركة", Gold, Navy, 15f, 220, 64);
+            Style(_btnStop, "إيقاف الكل", Crimson, Paper, 11f, 150, 64);
+            Style(_btnHotspot, "الهوت سبوت", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 150, 64);
+            Style(_btnScan, "فحص تاني", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 11f, 140, 64);
             actions.Controls.Add(_btnGo);
             actions.Controls.Add(_btnStop);
             actions.Controls.Add(_btnHotspot);
             actions.Controls.Add(_btnScan);
+            _btnGoRef = _btnGo; _btnStopRef = _btnStop; _btnHotspotRef = _btnHotspot; _btnScanRef = _btnScan;
+            actions.Resize += (s2, e2) => LayoutActions(actions);
+            actions.HandleCreated += (s2, e2) => LayoutActions(actions);
             actionCard.Controls.Add(actions);
 
             // report card
@@ -283,14 +286,16 @@ namespace UsbNetShare
             reportCard.Controls.Add(_report);
             reportCard.Controls.Add(reportHead);
 
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = 46, Padding = new Padding(0, 10, 0, 0) };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = 62, Padding = new Padding(0, 14, 0, 12) };
             _bar.Dock = DockStyle.Left;
             _bar.Width = 140;
             _bar.Style = ProgressBarStyle.Marquee;
             _bar.Visible = false;
-            var guides = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Width = 300 };
-            Style(_btnGuideA, "خطوات أندرويد", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 9.5f, 140, 32);
-            Style(_btnGuideI, "خطوات آيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 9.5f, 140, 32);
+            var guides = new Panel { Dock = DockStyle.Right, Width = 320 };
+            Style(_btnGuideA, "خطوات أندرويد", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 9.5f, 150, 36);
+            Style(_btnGuideI, "خطوات آيفون", Color.FromArgb(0x1c, 0x3c, 0x63), Paper, 9.5f, 150, 36);
+            _btnGuideA.Left = 165; _btnGuideA.Top = 0;
+            _btnGuideI.Left = 5; _btnGuideI.Top = 0;
             guides.Controls.Add(_btnGuideA);
             guides.Controls.Add(_btnGuideI);
             footer.Controls.Add(_bar);
@@ -317,6 +322,26 @@ namespace UsbNetShare
         {
             return new Panel { Dock = DockStyle.Top, Height = h, BackColor = Navy };
         }
+
+        private static void LayoutActions(Panel host)
+        {
+            int right = host.ClientSize.Width;
+            int top = Math.Max(0, (host.ClientSize.Height - 64) / 2);
+            Button[] order = new Button[] { _btnGoRef, _btnStopRef, _btnHotspotRef, _btnScanRef };
+            foreach (Button b in order)
+            {
+                if (b == null) continue;
+                right -= b.Width;
+                b.Left = Math.Max(0, right);
+                b.Top = top;
+                right -= 14;
+            }
+        }
+
+        private static Button _btnGoRef;
+        private static Button _btnStopRef;
+        private static Button _btnHotspotRef;
+        private static Button _btnScanRef;
 
         private static void Style(Button b, string text, Color back, Color fore, float size, int width, int height)
         {
@@ -374,7 +399,7 @@ namespace UsbNetShare
                 string summary = Diagnostics.Summary(d);
                 string full = summary + Environment.NewLine + Diagnostics.Report(d);
                 _headline.Text = Headline(d);
-                _status.Text = summary.Split('\n')[0].Trim();
+                _status.Text = summary.Replace(Environment.NewLine, " ").Trim();
                 if (InvokeRequired) { BeginInvoke(new Action(() => { _report.Text = full; })); }
                 else _report.Text = full;
                 Log.Write("scan: adapters=" + d.Adapters.Count + " uplink=" + d.UplinkName + " wifi=" + d.WifiName);
