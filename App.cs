@@ -188,7 +188,7 @@ namespace UsbNetShare
 
         public static string Version
         {
-            get { return "1.3.0"; }
+            get { return "1.4.0"; }
         }
     }
 }
@@ -489,7 +489,33 @@ namespace UsbNetShare
                 MessageBoxDefaultButton.Button2);
             if (r != DialogResult.Yes) return;
             SetBusy(true, "بشغّل النت على الآيفون...");
-            try { Append(await IphoneDriver.SwitchAsync(Progress())); }
+            try
+            {
+                string line = await IphoneDriver.SwitchAsync(Progress());
+                if (line.StartsWith("البرنامج مش شايف الآيفون", StringComparison.Ordinal))
+                {
+                    SetBusy(false, "");
+                    DialogResult install = MessageBox.Show(
+                        "البرنامج مش شايف الآيفون على الكابل. أسطّب درايفر الكابل دلوقتي؟\nالتسطيب بيغيّر إعدادات الجهاز، وزرار «رجّع إعدادات الآيفون» بيرجّعها زي ما كانت.",
+                        "تسطيب درايفر الكابل",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2);
+                    line = "";
+                    if (install == DialogResult.Yes)
+                    {
+                        SetBusy(true, "بسطّب درايفر الكابل...");
+                        var il = await Task.Run(() => IphoneDriver.Install());
+                        foreach (string l in il) Append(l);
+                        if (il.Count > 0 && il[0].IndexOf("بقى مجاوب", StringComparison.Ordinal) >= 0)
+                        {
+                            SetBusy(true, "بجرب التبديل...");
+                            line = await IphoneDriver.SwitchAsync(Progress());
+                        }
+                    }
+                }
+                if (!string.IsNullOrEmpty(line)) Append(line);
+            }
             catch (Exception ex) { Log.Write("switch: " + ex); Append("التبديل: " + ex.Message); }
             finally { SetBusy(false, ""); }
         }
