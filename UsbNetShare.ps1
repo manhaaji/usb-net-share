@@ -349,8 +349,8 @@ function Get-IphoneInfo {
 # The program builds its own access point instead of relying on the Settings
 # toggle. Ordered attempts: (1) a Wi-Fi Direct autonomous group owner with
 # legacy (SSID/passphrase) settings, (2) the WinRT tethering manager, (3) the
-# legacy netsh hostednetwork. Policy locks are lifted for the duration and
-# written to policy-backup.json so they can be put back exactly as they were.
+# legacy netsh hostednetwork. A policy or MDM lock is reported, never removed:
+# those values belong to whoever manages the machine, not to this program.
 
 function Get-HotspotPolicyTargets {
     return @(
@@ -389,32 +389,19 @@ function Get-HotspotPolicyFindings {
 }
 
 function Suspend-HotspotPolicy {
+    # This program never deletes a policy or MDM value from the machine. On a
+    # managed device those values are set by the organisation that owns it, and
+    # removing them to get past a lock is not something this tool does. It
+    # reports the lock and points at the route that works.
     $findings = @(Get-HotspotPolicyFindings | Where-Object { $_.Blocking })
-    if ($findings.Count -eq 0) { return @() }
-    if (-not (Test-Admin)) { throw 'محتاج صلاحية مدير عشان أرفع قفل السياسة مؤقتاً.' }
-
-    $backup = @()
-    if (Test-Path $script:PolicyBackup) {
-        try { $backup = @(Get-Content $script:PolicyBackup -Raw | ConvertFrom-Json) } catch { $backup = @() }
-    }
-    $changed = @()
     foreach ($f in $findings) {
-        $already = @($backup | Where-Object { $_.Path -eq $f.Path -and $_.Name -eq $f.Name })
-        if ($already.Count -eq 0) {
-            $backup += [pscustomobject]@{ Path = $f.Path; Name = $f.Name; Value = [int]$f.Value; Label = $f.Label }
-        }
-        try {
-            Remove-ItemProperty -Path $f.Path -Name $f.Name -Force -ErrorAction Stop
-            Write-Ui "هوت سبوت: رفعت القفل مؤقتاً: $($f.Label)"
-            $changed += $f.Label
-        } catch {
-            Write-Ui "هوت سبوت: مش عارف أرفع «$($f.Label)»: $($_.Exception.Message)"
-        }
+        Write-Ui "هوت سبوت: قفل سياسة على الجهاز: $($f.Label) = $($f.Value)"
     }
-    if ($backup.Count -gt 0) {
-        try { ($backup | ConvertTo-Json) | Set-Content -Path $script:PolicyBackup -Encoding UTF8 } catch { }
+    if ($findings.Count -gt 0) {
+        Write-Ui 'هوت سبوت: الجهاز ده متحكَّم فيه من جهة تانية (شركة/سياسة). القفل مش من البرنامج والبرنامج مش بيغيّر سياسة الجهاز ولا بيمسحها.'
+        Write-Ui 'هوت سبوت: الشير عن طريق الكابل شغال من غير هوت سبوت، فتقدر تستخدمه على طول.'
     }
-    return $changed
+    return @()
 }
 
 function Restore-HotspotPolicy {
@@ -715,7 +702,7 @@ function Get-HotspotScan {
     }
 
     if ($adapters.Count -gt 0) {
-        foreach ($l in $locks) { $actions += ('هرفع القفل مؤقتاً: ' + $l.Label) }
+        foreach ($l in $locks) { $actions += ('قفل سياسة على الجهاز (البرنامج مش بيغيّره): ' + $l.Label) }
         if ($diag.WlanSvc -and [string]$diag.WlanSvc.Status -ne 'Running') { $actions += 'هشغّل خدمة WlanSvc.' }
         if ($diag.IcsSvc -and [string]$diag.IcsSvc.Status -ne 'Running') { $actions += 'هشغّل خدمة icssvc.' }
         $actions += 'هعمل شبكة Wi-Fi خاصة من البرنامج (Wi-Fi Direct) بالاسم المحفوظ.'
@@ -729,7 +716,7 @@ function Get-HotspotScan {
         'كارت شبكة افتراضي بيظهر في Device Manager وقت التشغيل بس.',
         'ملف لوج محلي في مجلد البرنامج (usb-net-share.log).'
     )
-    if ($locks.Count -gt 0) { $recorded += 'سجل Group Policy ممكن يسجل تطبيق السياسة تاني بعد ما أرجّعها.' }
+    if ($locks.Count -gt 0) { $recorded += 'قفل الهوت سبوت سايبه زي ما هو. البرنامج مش بيغيّر سياسة الجهاز، والطريق الشغال هو الكابل.' }
     $recorded += 'لو الجهاز متسجل في إدارة (MDM/دومين): السياسة هترجع تتطبق لوحدها بعد فترة (غالباً 90 دقيقة أو عند إعادة التشغيل) والجهاز بيبلّغ بحالته.'
 
     $verdict = 'yes'
@@ -848,10 +835,6 @@ function Start-Hotspot {
     if ($locks.Count -gt 0) {
         $names = @($locks | ForEach-Object { $_.Label }) -join ' , '
         Write-Ui "هوت سبوت: لقيت قفل سياسة: $names"
-        if (-not (Test-Admin)) {
-            Write-Ui 'هوت سبوت: محتاج صلاحية مدير عشان أرفع القفل مؤقتاً.'
-            return 'needsadmin'
-        }
         $null = Suspend-HotspotPolicy
     } else {
         Write-Ui 'هوت سبوت: مفيش قفل سياسة في المواضع المعروفة.'
@@ -936,7 +919,7 @@ function Start-Hotspot {
     }
 
     if ($locks.Count -gt 0) {
-        Write-Ui 'هوت سبوت: الخلاصة: كان فيه قفل سياسة ورفعته، وبرضه الشبكة مش قامت — يعني المشكلة في الكارت/الدرايفر نفسه مش في السياسة.'
+        Write-Ui 'هوت سبوت: الخلاصة: فيه قفل سياسة على الجهاز والقفل ده مش البرنامج اللي بيفتحه، والشبكة مش قامت. الشير بالكابل شغال من غير هوت سبوت.'
     } else {
         Write-Ui 'هوت سبوت: الخلاصة: مفيش قفل سياسة، واللي بيمنع هو الكارت/الدرايفر نفسه. مفيش برنامج يقدر يخليه يعمل شبكة.'
     }
