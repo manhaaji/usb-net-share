@@ -368,6 +368,15 @@ namespace UsbNetShare
                 d.Adapters.Add(a);
             }
 
+            // Wired first: an Ethernet uplink leaves the Wi-Fi radio free to host the access point.
+            foreach (AdapterInfo a in d.Adapters)
+            {
+                if (a.HasGateway && a.Status == "Up" && !a.IsWireless && string.IsNullOrEmpty(d.UplinkName))
+                {
+                    d.UplinkName = a.Name;
+                    d.UplinkDescription = a.Description;
+                }
+            }
             foreach (AdapterInfo a in d.Adapters)
             {
                 if (a.HasGateway && a.Status == "Up" && string.IsNullOrEmpty(d.UplinkName))
@@ -1272,10 +1281,7 @@ namespace UsbNetShare
             string ap = await Ap.StartAsync(st.Ssid, st.Password, p);
             if (string.IsNullOrEmpty(ap))
                 return "الشبكة شغّالة. من الموبايل: Wi-Fi → " + st.Ssid + " → كلمة السر: " + st.Password;
-            Log.Write("AP: mechanisms failed, trying the windows tethering manager: " + ap);
-            string mgr = await Ap.StartManagerAsync(st.Ssid, st.Password);
-            if (!string.IsNullOrEmpty(mgr)) return ap + Environment.NewLine + mgr;
-            return "الشبكة شغّالة من مدير ويندوز. من الموبايل: Wi-Fi → " + st.Ssid + " → كلمة السر: " + st.Password;
+            return ap;
         }
     }
 }
